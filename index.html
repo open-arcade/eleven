@@ -1,1 +1,375 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#05070c" />
+  <meta name="description" content="ELEVEN — a premium 3D browser football game. 11 v 11, intelligent AI, online multiplayer with up to 3 players per side." />
+  <title>ELEVEN — Football</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700;800&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div id="app">
+    <div id="stage" aria-hidden="true"></div>
+    <div id="vignette" aria-hidden="true"></div>
+    <div id="grain" aria-hidden="true"></div>
 
+    <!-- ============================ MAIN MENU ============================ -->
+    <section id="screen-menu" class="screen is-active menu-screen">
+      <header class="menu-top">
+        <div class="brand-mini"><span class="brand-bar"></span>ELEVEN</div>
+        <div class="menu-top-right">
+          <span class="status-pill" id="net-status"><i></i>SOLO</span>
+          <button class="icon-btn" id="btn-fullscreen" title="Toggle fullscreen" aria-label="Fullscreen">⛶</button>
+        </div>
+      </header>
+
+      <div class="menu-hero">
+        <p class="hero-kicker">THE BEAUTIFUL GAME · REIMAGINED</p>
+        <h1 class="wordmark">ELEVEN<span class="dot">.</span></h1>
+        <p class="hero-sub">ELEVEN PLAYERS. ONE SHIRT. NO SHORTCUTS.</p>
+      </div>
+
+      <nav class="menu-list" aria-label="Main menu">
+        <button class="menu-item is-primary" data-go="quick" data-index="01">
+          <span class="mi-num">01</span>
+          <span class="mi-copy"><span class="mi-label">PLAY</span><span class="mi-sub">Instant 11 v 11 kick-off</span></span>
+          <span class="mi-arrow">→</span>
+        </button>
+        <button class="menu-item" data-go="single" data-index="02">
+          <span class="mi-num">02</span>
+          <span class="mi-copy"><span class="mi-label">SINGLE PLAYER</span><span class="mi-sub">Pick your club, formation and difficulty</span></span>
+          <span class="mi-arrow">→</span>
+        </button>
+        <button class="menu-item" data-go="online" data-index="03">
+          <span class="mi-num">03</span>
+          <span class="mi-copy"><span class="mi-label">ONLINE</span><span class="mi-sub">Up to 3 players per side · live</span></span>
+          <span class="mi-arrow">→</span>
+        </button>
+        <button class="menu-item" data-go="practice" data-index="04">
+          <span class="mi-num">04</span>
+          <span class="mi-copy"><span class="mi-label">PRACTICE</span><span class="mi-sub">Finishing, passing, penalties and more</span></span>
+          <span class="mi-arrow">→</span>
+        </button>
+        <button class="menu-item" data-go="settings" data-index="05">
+          <span class="mi-num">05</span>
+          <span class="mi-copy"><span class="mi-label">SETTINGS</span><span class="mi-sub">Camera, graphics and key bindings</span></span>
+          <span class="mi-arrow">→</span>
+        </button>
+      </nav>
+
+      <footer class="menu-foot">
+        <span>ELEVEN · BUILD 1.0</span>
+        <span class="menu-foot-mid">22 PLAYERS · REAL RULES · REAL RIVALS</span>
+        <span>ORIGINAL ELEVEN IDENTITY</span>
+      </footer>
+    </section>
+
+    <!-- ============================ MATCH SETUP ============================ -->
+    <section id="screen-setup" class="screen">
+      <div class="shell">
+        <header class="screen-head">
+          <button class="ghost-btn" data-back="menu">← BACK</button>
+          <div class="heading">
+            <span class="eyebrow">SINGLE PLAYER</span>
+            <h2>MATCH SETUP</h2>
+          </div>
+          <div class="head-right"><span class="tiny-label">11 V 11 · FULL BROADCAST</span></div>
+        </header>
+
+        <div class="setup-layout">
+          <div class="team-col" id="team-a-col"></div>
+
+          <div class="setup-options">
+            <div class="vs-badge">VS</div>
+            <label class="field">
+              <span>DIFFICULTY</span>
+              <select id="opt-difficulty">
+                <option>Beginner</option><option>Amateur</option><option selected>Professional</option>
+                <option>World Class</option><option>Legendary</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>MATCH LENGTH</span>
+              <select id="opt-duration">
+                <option value="180">3 MINUTES</option>
+                <option value="300" selected>5 MINUTES</option>
+                <option value="480">8 MINUTES</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>FORMATION</span>
+              <select id="opt-formation"></select>
+            </label>
+            <label class="field">
+              <span>TACTICS</span>
+              <select id="opt-tactics"></select>
+            </label>
+            <button class="cta" id="btn-start-single">
+              <span>KICK OFF</span><span class="cta-arrow">→</span>
+            </button>
+            <p class="hint">You control one player. Press <b>V</b> to switch. AI fills all other positions.</p>
+          </div>
+
+          <div class="team-col" id="team-b-col"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================ ONLINE HUB ============================ -->
+    <section id="screen-online" class="screen">
+      <div class="shell">
+        <header class="screen-head">
+          <button class="ghost-btn" data-back="menu">← BACK</button>
+          <div class="heading">
+            <span class="eyebrow">ONLINE</span>
+            <h2>PLAY AGAINST THE WORLD</h2>
+          </div>
+          <div class="head-right"><span class="status-pill" id="online-status"><i></i>CONNECTING</span></div>
+        </header>
+
+        <div class="online-grid">
+          <div class="panel identity-panel">
+            <h3>CALLSIGN</h3>
+            <p class="panel-sub">This is the name on your shirt and in the lobby.</p>
+            <div class="row">
+              <input class="input" id="online-name" maxlength="20" placeholder="YOUR NAME" autocomplete="nickname" />
+              <button class="btn" id="btn-online-connect">CONNECT</button>
+            </div>
+            <label class="field small">
+              <span>SERVER</span>
+              <input class="input" id="server-url" placeholder="AUTO — THIS HOST" />
+            </label>
+            <p class="micro" id="online-msg">Connect to see live rooms.</p>
+          </div>
+
+          <div class="panel create-panel">
+            <h3>CREATE A MATCH</h3>
+            <p class="panel-sub">Three human slots per side. AI fills the rest.</p>
+            <button class="btn wide" id="btn-create-public">CREATE PUBLIC ROOM</button>
+            <button class="btn wide ghost" id="btn-create-private">CREATE PRIVATE ROOM</button>
+            <p class="micro">Private rooms are invite-only. Share the 5-character code with friends.</p>
+          </div>
+
+          <div class="panel join-panel">
+            <h3>ROOM CODE</h3>
+            <p class="panel-sub">Invite friends straight into your room.</p>
+            <div class="row">
+              <input class="input code-input" id="join-code" maxlength="5" placeholder="CODE" autocomplete="off" />
+              <button class="btn accent" id="btn-join-code">JOIN</button>
+            </div>
+            <div class="divider"><span>OR</span></div>
+            <button class="btn wide ghost" id="btn-refresh-rooms">REFRESH ROOMS</button>
+          </div>
+        </div>
+
+        <div class="panel rooms-panel">
+          <div class="panel-head">
+            <h3>PUBLIC ROOMS</h3>
+            <span class="micro" id="rooms-count">0 OPEN</span>
+          </div>
+          <div class="rooms-list" id="rooms-list">
+            <p class="empty-state">Connect to load live matches.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================ ONLINE LOBBY ============================ -->
+    <section id="screen-lobby" class="screen">
+      <div id="lobby-root"></div>
+    </section>
+
+    <!-- ============================ PRACTICE ============================ -->
+    <section id="screen-practice" class="screen">
+      <div class="shell">
+        <header class="screen-head">
+          <button class="ghost-btn" data-back="menu">← BACK</button>
+          <div class="heading">
+            <span class="eyebrow">TRAINING GROUND</span>
+            <h2>PRACTICE</h2>
+          </div>
+          <div class="head-right"><span class="tiny-label">NO CLOCK · NO PRESSURE</span></div>
+        </header>
+        <p class="screen-lead">Choose a drill. Every session uses your real controls, ball physics and AI.</p>
+        <div class="practice-grid">
+          <button class="practice-card" data-practice="shooting">
+            <span class="pc-icon">◎</span><span class="pc-title">SHOOTING</span>
+            <span class="pc-sub">Finish from the edge of the box. Score 10 to complete the drill.</span>
+          </button>
+          <button class="practice-card" data-practice="passing">
+            <span class="pc-icon">⟶</span><span class="pc-title">PASSING</span>
+            <span class="pc-sub">Move the ball through gates. Accuracy under pressure.</span>
+          </button>
+          <button class="practice-card" data-practice="dribbling">
+            <span class="pc-icon">◈</span><span class="pc-title">DRIBBLING</span>
+            <span class="pc-sub">Carry the ball past defenders into the target zone.</span>
+          </button>
+          <button class="practice-card" data-practice="penalties">
+            <span class="pc-icon">⌖</span><span class="pc-title">PENALTIES</span>
+            <span class="pc-sub">Beat the keeper from twelve yards. Best of ten.</span>
+          </button>
+          <button class="practice-card" data-practice="freekicks">
+            <span class="pc-icon">✶</span><span class="pc-title">FREE KICKS</span>
+            <span class="pc-sub">Curve it over the wall. Finesse required.</span>
+          </button>
+          <button class="practice-card" data-practice="goalkeeper">
+            <span class="pc-icon">▣</span><span class="pc-title">GOALKEEPER</span>
+            <span class="pc-sub">Face rapid-fire shots and keep a clean sheet.</span>
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================ SETTINGS ============================ -->
+    <section id="screen-settings" class="screen">
+      <div class="shell">
+        <header class="screen-head">
+          <button class="ghost-btn" data-back="menu">← BACK</button>
+          <div class="heading">
+            <span class="eyebrow">SYSTEM</span>
+            <h2>SETTINGS</h2>
+          </div>
+          <div class="head-right"><button class="btn small" id="btn-reset-bindings">RESET KEYS</button></div>
+        </header>
+
+        <div class="settings-grid">
+          <div class="panel">
+            <h3>GAMEPLAY</h3>
+            <label class="field"><span>CAMERA</span>
+              <select id="set-camera">
+                <option value="broadcast">BROADCAST</option>
+                <option value="follow">CLOSER FOLLOW</option>
+              </select>
+            </label>
+            <label class="field"><span>GRAPHICS</span>
+              <select id="set-quality">
+                <option value="low">LOW</option>
+                <option value="medium">MEDIUM</option>
+                <option value="high">HIGH</option>
+              </select>
+            </label>
+            <label class="toggle-row"><span>AUTO PLAYER SWITCHING</span><input type="checkbox" id="set-autoswitch" /></label>
+            <label class="field"><span>CONTROL SIZE <b id="scale-value">100%</b></span>
+              <input type="range" id="set-scale" min="0.75" max="1.35" step="0.05" />
+            </label>
+            <p class="micro">Camera and graphics changes apply to the next match.</p>
+          </div>
+
+          <div class="panel">
+            <h3>KEY BINDINGS</h3>
+            <p class="panel-sub">Click a key, then press the new one.</p>
+            <div class="bindings-list" id="bindings-list"></div>
+          </div>
+
+          <div class="panel">
+            <h3>YOUR PROFILE</h3>
+            <label class="field"><span>DISPLAY NAME</span><input class="input" id="set-name" maxlength="20" placeholder="YOUR NAME" /></label>
+            <label class="field"><span>MULTIPLAYER SERVER</span><input class="input" id="set-server" placeholder="AUTO — THIS HOST" /></label>
+            <p class="micro">Leave the server blank to use this page's host. For GitHub Pages, point it to your Render URL.</p>
+            <div class="divider"><span>ABOUT</span></div>
+            <p class="micro">ELEVEN is an original football game. All clubs, kits, badges and players are fictional. Built with Three.js.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================ RESULT ============================ -->
+    <section id="screen-result" class="screen">
+      <div class="shell result-shell" id="result-body"></div>
+    </section>
+
+    <!-- ============================ MATCH HUD ============================ -->
+    <div id="hud" class="hud hidden">
+      <div class="scorebug">
+        <div class="sb-team home">
+          <span class="sb-chip" id="sb-home-badge">AUR</span>
+          <span class="sb-name" id="sb-home-name">AURELIA</span>
+        </div>
+        <div class="sb-mid">
+          <div class="sb-score"><span id="sb-home-score">0</span><span class="sb-sep">:</span><span id="sb-away-score">0</span></div>
+          <div class="sb-clock"><span id="sb-clock">0'</span><span class="sb-added" id="sb-added"></span></div>
+        </div>
+        <div class="sb-team away">
+          <span class="sb-name" id="sb-away-name">NORTHGATE</span>
+          <span class="sb-chip" id="sb-away-badge">NGU</span>
+        </div>
+      </div>
+
+      <div class="hud-top-right">
+        <span class="ping-pill hidden" id="hud-ping"><i></i><b>0</b> MS</span>
+        <button class="hud-icon" id="btn-camera" title="Camera (toggle)">CAM</button>
+        <button class="hud-icon" id="btn-pause" title="Pause">❚❚</button>
+      </div>
+
+      <div class="hud-feed" id="hud-feed"></div>
+
+      <div class="hud-player" id="hud-player">
+        <div class="hp-num" id="player-num">9</div>
+        <div class="hp-body">
+          <div class="hp-top"><span class="hp-name" id="player-name">ROSSI</span><span class="hp-role" id="player-role">ST</span></div>
+          <div class="hp-bar"><i id="stamina-fill"></i></div>
+        </div>
+        <div class="hp-switch" id="hp-switch">V</div>
+      </div>
+
+      <div class="hud-hints" id="hud-hints"></div>
+
+      <div class="touch-controls" id="touch-controls">
+        <div id="joystick" class="joystick"><div class="stick" id="stick"></div></div>
+        <div class="action-pad">
+          <div class="pad-group" id="attack-controls">
+            <button class="pad-btn small" data-action="through">THROUGH</button>
+            <button class="pad-btn pass" data-action="pass">PASS</button>
+            <button class="pad-btn shoot" data-action="shoot"><span>SHOOT</span><i class="charge-ring" id="charge-fill"></i></button>
+            <button class="pad-btn small alt" data-action="sprint_skill">SPRINT<br />SKILL</button>
+          </div>
+          <div class="pad-group hidden" id="defend-controls">
+            <button class="pad-btn" data-action="pressure">PRESS</button>
+            <button class="pad-btn small" data-action="switch">SWITCH</button>
+            <button class="pad-btn shoot" data-action="sprint_tackle">SPRINT<br />TACKLE</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ============================ OVERLAYS ============================ -->
+    <div id="goal-flash" class="goal-flash hidden"><span class="gf-word">GOAL</span><span class="gf-team"></span></div>
+
+    <div id="overlay-pause" class="overlay hidden">
+      <div class="overlay-card pause-card">
+        <span class="eyebrow">MATCH PAUSED</span>
+        <h2>TAKE A BREATH</h2>
+        <div class="pause-score"><span id="pause-home">0</span><span>:</span><span id="pause-away">0</span></div>
+        <p class="pause-clock" id="pause-clock">0'</p>
+        <div class="stack">
+          <button class="btn wide accent" id="btn-resume">RESUME</button>
+          <button class="btn wide ghost" id="btn-match-settings">SETTINGS</button>
+          <button class="btn wide ghost danger" id="btn-quit">QUIT MATCH</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="overlay-break" class="overlay hidden">
+      <div class="overlay-card break-card" id="break-card"></div>
+    </div>
+
+    <div id="overlay-loading" class="overlay loading-overlay hidden">
+      <div class="loading-mark">
+        <span class="load-word">ELEVEN</span>
+        <span class="load-bar"><i></i></span>
+        <span class="load-msg" id="load-msg">PREPARING THE PITCH</span>
+      </div>
+    </div>
+
+    <div id="toasts" class="toasts"></div>
+    <div id="ticker" class="ticker hidden"></div>
+  </div>
+
+  <noscript>ELEVEN needs JavaScript and WebGL.</noscript>
+  <script type="module" src="src/main.js"></script>
+</body>
+</html>
