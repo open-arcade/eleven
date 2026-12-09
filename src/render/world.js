@@ -1138,10 +1138,12 @@ export function createWorld(container) {
       return;
     }
 
-    // broadcast: elevated on the +z touchline, tracking the ball along the length
+    // broadcast: elevated on the +z touchline, tracking the ball along the length.
+    // Closer than before so touches, dribbles and tackles read clearly, while
+    // the whole far side and both boxes stay in view.
     const px = clamp(b.x * 0.86, -36, 36);
-    const pz = 41 + clamp(b.z, -12, 12) * 0.16;
-    targetPos.set(px, 17.5, pz);
+    const pz = 37 + clamp(b.z, -12, 12) * 0.16;
+    targetPos.set(px, 16.2, pz);
     targetLook.set(
       clamp(b.x + vx * 0.32, -50, 50),
       1.0 + (b.y || 0) * 0.2,

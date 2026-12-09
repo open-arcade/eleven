@@ -296,6 +296,7 @@ export class MatchSession {
     if (!this.paused && !this.ended) {
       this.stepInput(delta);
       fixedSteps(this.match, delta, 5);
+      this.maybeAutoSwitch();
       this.handleEvents();
       this.handlePhases();
       if (this.mode === 'practice') this.stepDrill(delta);
@@ -313,6 +314,11 @@ export class MatchSession {
 
   stepInput(dt) {
     this.input.update(dt);
+    const owner = this.match.ball.owner;
+    const ownerTeam = owner ? owner.team : -1;
+    const defending = ownerTeam === 1 || (ownerTeam === -1 && this.match.ball.x > 0);
+    this.ui.setControlMode(defending);
+
     const packet = this.input.consume();
     if (!packet) return;
     if (packet.kick && packet.kick.type === 'switchPlayer') {
@@ -320,19 +326,22 @@ export class MatchSession {
       this.switchPlayer();
     }
     this.match.setInput('you', packet);
+  }
 
-    // Auto-switch when defending, so the user is always close to the action.
-    const owner = this.match.ball.owner;
-    const ownerTeam = owner ? owner.team : -1;
-    if (this.settings.autoSwitch && ownerTeam === 1 && this.prevOwnerTeam !== 1) {
-      const me = this.controlled;
-      const d = me ? Math.hypot(me.x - this.match.ball.x, me.z - this.match.ball.z) : 999;
-      if (d > 16 && this.match.phase === 'play') this.switchPlayer();
-    }
-    this.prevOwnerTeam = ownerTeam;
-
-    const defending = ownerTeam === 1 || (ownerTeam === -1 && this.match.ball.x > 0);
-    this.ui.setControlMode(defending);
+  // Context-aware automatic switching: a challenger when defending, the
+  // intended receiver after a pass, and the closest player to a loose ball.
+  // The simulation decides when a switch is clearly better, so this cannot
+  // flip between players every frame.
+  maybeAutoSwitch() {
+    if (!this.settings.autoSwitch || this.mode === 'practice') return;
+    const m = this.match;
+    if (m.phase !== 'play' || m.t < (this.autoSwitchLock || 0)) return;
+    const target = m.autoSwitchTarget('you');
+    if (!target || target === this.controlled) return;
+    m.setLocalPlayer('you', target.id);
+    this.controlled = target;
+    this.autoSwitchLock = m.t + 0.9;
+    this.hudT = 1;
   }
 
   switchPlayer() {
@@ -340,6 +349,8 @@ export class MatchSession {
     const p = this.match.switchControlled('you');
     if (p) {
       this.controlled = p;
+      // Give the user time on the new player before an automatic switch.
+      this.autoSwitchLock = this.match.t + 1.5;
       this.ui.feed(`Switched to ${p.name} · ${p.role}`, '');
       this.hudT = 1;
     }

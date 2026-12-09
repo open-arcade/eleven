@@ -226,19 +226,105 @@ export class Match {
     this.humanPlayers.delete(humanId);
   }
 
+  // Rank the players the user could take over. The best choice is the player
+  // who can affect the next action: a challenger when defending, a receiver
+  // when attacking. It is not simply the closest body to the ball.
+  switchRank(humanId = this.localHumanId) {
+    const me = this.humanPlayers.get(humanId);
+    if (!me) return [];
+    const b = this.ball;
+    const owner = b.owner;
+    const defending = !owner || owner.team !== me.team;
+    // Look a little ahead of the ball so the choice is stable.
+    const px = b.x + (b.vx || 0) * 0.22;
+    const pz = b.z + (b.vz || 0) * 0.22;
+    const gx = this.ownGoalX(me.team);
+    const gdx = gx - b.x, gdz = -b.z;
+    const gd = Math.hypot(gdx, gdz) || 1;
+    const ux = gdx / gd, uz = gdz / gd;
+    const list = [];
+    for (const p of this.players) {
+      if (p.team !== me.team || p.sentOff || p.humanId || p.role === 'GK') continue;
+      let score;
+      if (defending) {
+        const d = Math.hypot(p.x - px, p.z - pz);
+        // Prefer a player between the ball and our goal.
+        const goalSide = (p.x - b.x) * ux + (p.z - b.z) * uz;
+        score = d - clamp(goalSide, -5, 7) * 0.9 + (p.group === 'att' ? 4 : 0);
+      } else {
+        const d = Math.hypot(p.x - b.x, p.z - b.z);
+        const forward = (p.x - b.x) * p.dir;
+        // Prefer a support option ahead of the ball, not a crowd behind it.
+        score = d * 0.55 - clamp(forward, -10, 20) * 0.14 + (p.group === 'att' ? -1.2 : 0);
+      }
+      list.push({ p, score });
+    }
+    list.sort((a, c) => a.score - c.score);
+    return list;
+  }
+
   switchControlled(humanId = this.localHumanId) {
     const me = this.humanPlayers.get(humanId);
     if (!me) return null;
-    const b = this.ball;
-    let best = null, bestD = Infinity;
-    for (const p of this.players) {
-      if (p.team !== me.team || p.sentOff || p.humanId || p.role === 'GK') continue;
-      const d = dist2(p.x, p.z, b.x, b.z);
-      if (d < bestD) { bestD = d; best = p; }
-    }
+    const list = this.switchRank(humanId);
+    // Manual switch always moves to a different player when one is available.
+    const pick = list.find((e) => e.p !== me) || list[0];
+    const best = pick ? pick.p : null;
     if (!best || best === me) return me;
     if (me.input) best.input = me.input;
     this.setLocalPlayer(humanId, best.id);
+    return best;
+  }
+
+  // Automatic switch suggestion. It returns null when the current player is
+  // still the right choice, so the user does not get pulled around the pitch.
+  autoSwitchTarget(humanId = this.localHumanId) {
+    const me = this.humanPlayers.get(humanId);
+    if (!me || this.phase !== 'play') return null;
+    const b = this.ball;
+    const owner = b.owner;
+    if (owner === me) return null;
+    const team = me.team;
+
+    if (owner && owner.team === team) {
+      // Keep control while our team carries the ball. The pass case is below.
+      return null;
+    }
+
+    if (!owner) {
+      // Do not pull control away just because a shot is in the air.
+      if (b.lastKickType === 'shoot' || b.lastKickType === 'power' ||
+          b.lastKickType === 'finesse' || b.lastKickType === 'chip' || b.lastKickType === 'penalty') {
+        return null;
+      }
+      // A pass from our team: take the intended receiver at once.
+      const intended = b.intended ? this.byId.get(b.intended) : null;
+      const ourPass = b.lastTeam === team &&
+        (b.lastKickType === 'pass' || b.lastKickType === 'through' || b.lastKickType === 'cross' || b.lastKickType === 'header');
+      if (intended && intended.team === team && !intended.sentOff && ourPass) {
+        // Already the intended receiver: stay there until the ball arrives.
+        // Without this, the next loose-ball check pulls control back to the
+        // passer and the switch feels like a mistake.
+        return intended === me ? null : intended;
+      }
+      // A loose ball: only switch when another team-mate is clearly closer.
+      const best = this.switchRank(humanId)[0]?.p;
+      if (!best || best === me) return null;
+      const dm = Math.hypot(me.x - b.x, me.z - b.z);
+      const db = Math.hypot(best.x - b.x, best.z - b.z);
+      return db < dm - 5 ? best : null;
+    }
+
+    // Opponent on the ball: take the best challenger, but only when the
+    // current player is clearly worse placed. This stops rapid flip-flopping.
+    const best = this.switchRank(humanId)[0]?.p;
+    if (!best || best === me) return null;
+    const dm = Math.hypot(me.x - b.x, me.z - b.z);
+    const db = Math.hypot(best.x - b.x, best.z - b.z);
+    if (db > dm - 4) return null;
+    const marks = this.marks[team] && this.marks[team][me.id];
+    // If the user is already the presser, keep them there.
+    if (marks && (marks.press || marks.cover)) return null;
     return best;
   }
 
@@ -1667,11 +1753,14 @@ function computeMarks(m, team) {
   if (!opponents.length) return;
   const b = m.ball;
   const marks = {};
-  // Presser: closest outfield player to the ball.
+  const active = m.activePlayers(team).filter((p) => !p.gk);
+
+  // One presser: the nearest player to where the ball will be next.
+  const bx = b.x + (b.vx || 0) * 0.18;
+  const bz = b.z + (b.vz || 0) * 0.18;
   let presser = null, pd = Infinity;
-  for (const p of m.activePlayers(team)) {
-    if (p.gk) continue;
-    const d = dist2(p.x, p.z, b.x, b.z);
+  for (const p of active) {
+    const d = dist2(p.x, p.z, bx, bz);
     if (d < pd) { pd = d; presser = p; }
   }
   m.looseChaser[team] = presser ? presser.id : null;
@@ -1680,30 +1769,42 @@ function computeMarks(m, team) {
     marks[presser.id] = { press: true, opp: b.owner && b.owner.team !== team ? b.owner.id : null };
     if (b.owner && b.owner.team !== team) claimed.add(b.owner.id);
   }
-  // Second presser = closest team-mate to the presser.
-  let second = null, sd = Infinity;
-  for (const p of m.activePlayers(team)) {
-    if (p.gk || p === presser) continue;
-    const d = presser ? dist2(p.x, p.z, presser.x, presser.z) : 0;
-    if (d < sd) { sd = d; second = p; }
+
+  // One cover defender, close enough to help the presser. A third chaser is
+  // what made every attack look like a swarm around the ball.
+  let cover = null, coverScore = Infinity;
+  for (const p of active) {
+    if (p === presser || p.group === 'att') continue;
+    const dp = presser ? Math.hypot(p.x - presser.x, p.z - presser.z) : 0;
+    const db = Math.hypot(p.x - b.x, p.z - b.z);
+    if (dp > 11 || db > 17) continue;
+    const s = dp + db * 0.3;
+    if (s < coverScore) { coverScore = s; cover = p; }
   }
-  if (second) marks[second.id] = { press: true, opp: null };
+  if (cover) marks[cover.id] = { cover: true, press: false, opp: null };
+
   // Keep a coherent back line for the defensive shape.
-  const backs = m.activePlayers(team).filter((p) => p.group === 'def').map((p) => p.x * p.dir).sort((a, c) => c - a);
+  const backs = active.filter((p) => p.group === 'def').map((p) => p.x * p.dir).sort((a, c) => c - a);
   m.defLine[team] = backs.length ? clamp(backs[Math.min(3, backs.length - 1)], -45, 5) : -28;
-  // Everyone else marks the nearest unclaimed opponent near their zone.
-  // Forwards stay high as counter outlets instead of tracking all the way back.
-  for (const p of m.activePlayers(team)) {
-    if (p.gk || marks[p.id]) continue;
+
+  // Zonal marking: a player only picks up an opponent near the zone he is
+  // responsible for. Far-away opponents are left to team-mates and the shape.
+  for (const p of active) {
+    if (marks[p.id]) continue;
     if (p.group === 'att') { marks[p.id] = { opp: null, press: false, outlet: true }; continue; }
+    const hx = p.dir * (p.slotDef.x * (HALF_L - 3));
+    const hz = p.dir * (p.slotDef.z * (HALF_W - 5));
     let best = null, bestScore = Infinity;
     for (const o of opponents) {
       if (o.gk) continue;
-      const score = dist2(p.x, p.z, o.x, o.z) + (claimed.has(o.id) ? 900 : 0) + (p.role === 'CB' && o.group === 'att' ? -30 : 0);
+      const zone = Math.hypot(o.x - hx, o.z - hz);
+      if (zone > 14) continue;
+      const d = Math.hypot(o.x - p.x, o.z - p.z);
+      if (d > 20) continue;
+      let score = zone * 0.8 + d * 0.4 + (claimed.has(o.id) ? 60 : 0);
+      if (p.group === 'def' && o.group === 'att') score -= 3;
       if (score < bestScore) { bestScore = score; best = o; }
     }
-    // Midfielders hold their zone if their nearest opponent is far away.
-    if (p.group === 'mid' && bestScore > 15 * 15) { marks[p.id] = { opp: null, press: false }; continue; }
     if (best) { marks[p.id] = { opp: best.id, press: false }; claimed.add(best.id); }
     else marks[p.id] = { opp: null, press: false };
   }
@@ -1722,44 +1823,67 @@ function attackTarget(m, p) {
   const push = tactics === 'Attacking' ? 5 : tactics === 'Defensive' ? -5 : 0;
   const defs = m.activePlayers(1 - p.team).map((o) => o.x * dir).sort((a, c) => c - a);
   const line = defs.length > 1 ? defs[1] : 45;
+  const wide = p.role === 'LW' || p.role === 'RW' || p.role === 'LM' || p.role === 'RM';
+  const wingBack = p.role === 'LWB' || p.role === 'RWB';
 
   let adv; // metres forward of the halfway line, in our attacking frame
   let lat; // lateral metres, positive = right in our attacking frame
   if (p.group === 'att') {
-    const run = p.role === 'ST' || p.role === 'CF' ? 14 : 9;
-    adv = Math.max(ballAdv + run + push, p.role === 'ST' || p.role === 'CF' ? 7 : 3);
-    adv = Math.min(adv, line - 1.2);
-    lat = p.role === 'LW' || p.role === 'RW' || p.role === 'LM' || p.role === 'RM'
-      ? s.z * 27
-      : clamp(ballZ * 0.22 + s.z * 7, -9, 9);
+    if (p.role === 'ST') {
+      // Central striker: highest line, stays in the middle channel.
+      adv = Math.min(Math.max(ballAdv + 12 + push, 9), line - 1.2);
+      lat = clamp(ballZ * 0.16 + s.z * 4, -7, 7);
+    } else if (p.role === 'CF') {
+      // Support striker: a few metres behind the point, between the lines.
+      adv = Math.min(Math.max(ballAdv + 7 + push, 5), line - 3);
+      lat = clamp(ballZ * 0.12 + s.z * 6, -11, 11);
+    } else {
+      // Wingers hold the touchline and attack the channel.
+      adv = Math.min(Math.max(ballAdv + 9 + push * 0.8, 4), line - 1.5);
+      lat = s.z * 27;
+    }
   } else if (p.group === 'mid') {
-    const lead = p.role === 'CAM' ? 9 : p.role === 'CDM' ? -10 : 2;
-    adv = clamp(ballAdv + lead + push * 0.7, -42, line - 3);
-    lat = s.z * 26 + ballZ * 0.26;
-    if (p.role === 'CDM') lat = s.z * 22 + ballZ * 0.2;
+    if (p.role === 'CAM') {
+      adv = clamp(ballAdv + 7 + push, -34, line - 4);
+      lat = s.z * 19 + ballZ * 0.12;
+    } else if (p.role === 'CDM') {
+      // Screen behind the ball and offer the safe backward pass.
+      adv = clamp(ballAdv - 9 + push * 0.7, -40, line - 6);
+      lat = s.z * 18 + ballZ * 0.12;
+    } else if (wide) {
+      adv = clamp(ballAdv + 2 + push * 0.7, -38, line - 4);
+      lat = s.z * 27 + ballZ * 0.08;
+    } else {
+      adv = clamp(ballAdv + 1 + push * 0.7, -38, line - 4);
+      lat = s.z * 18 + ballZ * 0.2;
+    }
   } else {
-    adv = clamp(ballAdv - 14 + push * 0.5, -40, line - 6);
-    lat = s.z * 30 + ballZ * 0.18;
-    const wide = p.role === 'LB' || p.role === 'RB' || p.role === 'LWB' || p.role === 'RWB';
-    if (wide && ballAdv > 0 && Math.abs(ballZ) > 8 && Math.sign(ballZ) === Math.sign(s.z)) {
-      adv = Math.max(adv, ballAdv + 2);
-      lat = s.z * 30;
+    // Back four: hold the line and the width. Full-backs overlap only when
+    // the ball is high on their side.
+    adv = clamp(ballAdv - 15 + push * 0.5, -42, line - 6);
+    lat = s.z * 31 + ballZ * 0.1;
+    if ((p.role === 'LB' || p.role === 'RB' || wingBack) && ballAdv > 0 &&
+        Math.abs(ballZ) > 8 && Math.sign(ballZ) === Math.sign(s.z)) {
+      adv = Math.max(adv, ballAdv + 1);
+      lat = s.z * 29;
     }
   }
-  // Keep spacing: do not crowd the ball carrier.
+
+  let x = dir * adv;
+  let z = dir * (lat + side * 0.45);
+
+  // Do not stand on the ball carrier. Stay close enough for a pass, but keep
+  // a real support angle instead of piling into the same square metre.
   if (b.owner && b.owner.team === p.team && b.owner !== p) {
-    const dx = p.x - b.owner.x, dz = p.z - b.owner.z;
+    const dx = x - b.owner.x, dz = z - b.owner.z;
     const dd = Math.hypot(dx, dz);
-    if (dd < 6) {
-      const ux = dx / (dd || 1), uz = dz / (dd || 1);
-      const awayX = (b.owner.x + ux * 8) * dir;
-      const awayZ = (b.owner.z + uz * 8) * dir;
-      adv = clamp(awayX, -HALF_L + 3, HALF_L - 3);
-      lat = awayZ;
+    if (dd < 4.6) {
+      const ux = dd > 0.01 ? dx / dd : 0;
+      const uz = dd > 0.01 ? dz / dd : 1;
+      x = b.owner.x + ux * 4.6;
+      z = b.owner.z + uz * 4.6;
     }
   }
-  const x = dir * adv;
-  const z = dir * (lat + side * 0.6);
   return { x: clamp(x, -HALF_L + 2, HALF_L - 2), z: clamp(z, -HALF_W + 2, HALF_W - 2) };
 }
 
@@ -1795,6 +1919,18 @@ function defendTarget(m, p) {
     tz += (dz / d) * 0.35;
     return { x: tx, z: tz, urgency: speedOut, sprint: p.stamina > 25 };
   }
+  if (info && info.cover) {
+    // Cover sits between the ball and the goal, five metres behind the presser.
+    const gx = m.ownGoalX(p.team);
+    const dx = gx - b.x, dz = -b.z;
+    const d = Math.hypot(dx, dz) || 1;
+    return {
+      x: clamp(b.x + (dx / d) * 5.5, -HALF_L + 2, HALF_L - 2),
+      z: clamp(b.z + (dz / d) * 5.5, -HALF_W + 2, HALF_W - 2),
+      urgency: 0.9,
+      sprint: p.stamina > 25,
+    };
+  }
   // Strikers stay on the shoulder of the last defender as a counter outlet.
   if (p.group === 'att') {
     const defs = m.activePlayers(1 - p.team).map((o) => o.x * dir).sort((a, c) => c - a);
@@ -1802,18 +1938,20 @@ function defendTarget(m, p) {
     let outlet = clamp(oppLine - 10, 4, 26);
     if (b.x * dir < -20) outlet = clamp(oppLine - 18, 0, 20);
     const side = clamp((b.z * dir) / HALF_W, -1, 1);
-    const z = dir * clamp(p.slotDef.z * 0.7 + side * 0.25, -0.85, 0.85) * (HALF_W - 5);
+    const wing = p.role === 'LW' || p.role === 'RW' || p.role === 'LM' || p.role === 'RM';
+    // Wingers stay wide as outlets; the central striker stays central.
+    const z = dir * clamp(p.slotDef.z * (wing ? 0.92 : 0.55) + side * 0.12, -0.9, 0.9) * (HALF_W - 5);
     return { x: clamp(dir * outlet, -HALF_L + 4, HALF_L - 4), z: clamp(z, -HALF_W + 3, HALF_W - 3), urgency: 0.72, sprint: false };
   }
   if (info && info.opp) {
     const opp = m.byId.get(info.opp);
-    if (opp && !opp.sentOff) {
+    if (opp && !opp.sentOff && Math.hypot(opp.x - p.x, opp.z - p.z) < 19) {
       const gx = m.ownGoalX(p.team);
       const gdx = gx - opp.x, gdz = -opp.z;
       const gd = Math.hypot(gdx, gdz) || 1;
       return {
-        x: opp.x + (gdx / gd) * 2.4 + (b.x - opp.x) * 0.03,
-        z: opp.z + (gdz / gd) * 2.4,
+        x: opp.x + (gdx / gd) * 2.2 + (b.x - opp.x) * 0.03,
+        z: opp.z + (gdz / gd) * 2.2,
         urgency: 0.85,
         sprint: false,
       };
@@ -1823,13 +1961,13 @@ function defendTarget(m, p) {
   const s = p.slotDef;
   const adv = clamp((b.x * dir) / HALF_L, -1, 1);
   const side = clamp((b.z * dir) / HALF_W, -1, 1);
-  let nx = s.x * (tactics === 'Defensive' ? 0.96 : 1) + 0.42 * adv;
-  let nz = s.z + 0.32 * side;
-  if (p.group === 'def') nz = s.z + 0.18 * side;
+  let nx = s.x * (tactics === 'Defensive' ? 0.96 : 1) + 0.32 * adv;
+  let nz = s.z + 0.16 * side;
+  if (p.group === 'def') nz = s.z + 0.08 * side;
   // Back line: drop with the ball but never camp on the halfway line. Keeping
   // the line deep opens the space that makes end-to-end football possible.
   if (p.group === 'def' || p.role === 'CDM') {
-    const line = clamp(s.x + 0.3 * adv, -0.92, -0.26);
+    const line = clamp(s.x + 0.25 * adv, -0.92, -0.26);
     nx = Math.min(nx, line);
   }
   const x = dir * nx * (HALF_L - 3);
@@ -1841,6 +1979,25 @@ function aiTarget(m, p) {
   const owner = m.ball.owner;
   if (owner && owner.team === p.team) return attackTarget(m, p);
   return defendTarget(m, p);
+}
+
+// Small side-step so two team-mates do not share the same target. Pressers and
+// cover players are exempt: their job is to get to the ball, not to spread out.
+function spreadTarget(m, p, t) {
+  let ax = 0, az = 0;
+  const min = p.group === 'def' ? 3.4 : 4.6;
+  for (const q of m.activePlayers(p.team)) {
+    if (q === p || q.gk || q === m.ball.owner) continue;
+    const dx = p.x - q.x, dz = p.z - q.z;
+    const d = Math.hypot(dx, dz);
+    if (d > 0.05 && d < min) {
+      const w = (min - d) / min;
+      ax += (dx / d) * w;
+      az += (dz / d) * w;
+    }
+  }
+  if (Math.abs(ax) < 0.01 && Math.abs(az) < 0.01) return t;
+  return { ...t, x: t.x + clamp(ax, -1, 1) * 2.2, z: t.z + clamp(az, -1, 1) * 2.2 };
 }
 
 function aiUpdate(m, p, dt) {
@@ -1870,9 +2027,11 @@ function aiUpdate(m, p, dt) {
   }
   const teamHasBall = owner && owner.team === p.team;
   const target = teamHasBall ? attackTarget(m, p) : defendTarget(m, p);
-  const d = Math.hypot(target.x - p.x, target.z - p.z);
-  const urgency = target.urgency != null ? target.urgency : (d > 16 ? 1 : 0.78);
-  moveTo(m, p, target.x, target.z, urgency, dt, !!target.sprint || d > 22);
+  const mark = m.marks[p.team] && m.marks[p.team][p.id];
+  const spaced = mark && (mark.press || mark.cover) ? target : spreadTarget(m, p, target);
+  const d = Math.hypot(spaced.x - p.x, spaced.z - p.z);
+  const urgency = spaced.urgency != null ? spaced.urgency : (d > 16 ? 1 : 0.78);
+  moveTo(m, p, spaced.x, spaced.z, urgency, dt, !!spaced.sprint || d > 22);
   // Defensive actions when close to the ball carrier.
   if (!teamHasBall && owner && owner.team !== p.team && p.cooldown <= 0) {
     const dd = Math.hypot(p.x - owner.x, p.z - owner.z);
