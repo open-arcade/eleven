@@ -1,8 +1,8 @@
 // ELEVEN — browser multiplayer client.
 // WebSocket transport, snapshot interpolation, local prediction + reconciliation.
 
-const SNAP_DELAY_MS = 115;
-const BASE_SPEED = 7.35;
+const SNAP_DELAY_MS = 95;
+const BASE_SPEED = 7.6;
 
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const damp = (a, b, lambda, dt) => a + (b - a) * (1 - Math.exp(-lambda * dt));
@@ -318,11 +318,11 @@ export class NetClient {
     this._updateLocalPrediction(delta, localInput, b);
 
     // Ball: authoritative, smooth, with a short extrapolation.
-    const ballNow = b.b || a.b || [0, 0, 0, 0, 0];
+    const ballNow = b.b || a.b || [0, 0, 0, 0, 0, 0, 0, 0];
     const age = clamp((now - newer.at) / 1000, 0, 0.09);
-    let bx = ballNow[0] + (ballNow[3] || 0) * age * 0.4;
-    let bz = ballNow[2] + (ballNow[4] || 0) * age * 0.4;
-    let by = Math.max(0.11, ballNow[1]);
+    let bx = ballNow[0] + (ballNow[3] || 0) * age * 0.55;
+    let bz = ballNow[2] + (ballNow[4] || 0) * age * 0.55;
+    let by = Math.max(0.11, (ballNow[1] || 0) + (ballNow[5] || 0) * age * 0.5 - 4.9 * age * age);
     if (!this.ball.init) { this.ball = { init: true, x: bx, y: by, z: bz }; }
     else {
       this.ball.x = damp(this.ball.x, bx, 26, delta);
@@ -355,7 +355,7 @@ export class NetClient {
     }
     return {
       players,
-      ball: { x: this.ball.x, y: this.ball.y, z: this.ball.z, vx: ballNow[3] || 0, vy: 0, vz: ballNow[4] || 0, spin: 0 },
+      ball: { x: this.ball.x, y: this.ball.y, z: this.ball.z, vx: ballNow[3] || 0, vy: ballNow[5] || 0, vz: ballNow[4] || 0, spin: ballNow[6] || 0, topSpin: ballNow[7] || 0 },
       phase,
       score: (b.sc || [0, 0]).slice(),
       clock: b.k || 0,
@@ -378,11 +378,19 @@ export class NetClient {
     if (mag > 1) { mx /= mag; mz /= mag; }
     const phase = snap.ph || 'play';
     const canMove = phase === 'play' || phase === 'kickoff';
-    const speedTarget = canMove && mag > 0.08 ? BASE_SPEED * (inp.sprint ? 1.16 : 1) : 0;
-    const accel = 15;
-    const k = 1 - Math.exp(-accel * dt);
-    this.pred.vx = this.pred.vx + (mx * speedTarget - this.pred.vx) * k;
-    this.pred.vz = this.pred.vz + (mz * speedTarget - this.pred.vz) * k;
+    const speedTarget = canMove && mag > 0.08 ? BASE_SPEED * (inp.sprint ? 1.17 : 0.86) : 0;
+    // Match the simulation's momentum: limited acceleration, faster braking.
+    const dvx = mx * speedTarget - this.pred.vx;
+    const dvz = mz * speedTarget - this.pred.vz;
+    const dv = Math.hypot(dvx, dvz);
+    const limit = (speedTarget > 0.1 ? 5.2 : 8.6) * dt;
+    if (dv > limit && dv > 1e-6) {
+      this.pred.vx += (dvx / dv) * limit;
+      this.pred.vz += (dvz / dv) * limit;
+    } else {
+      this.pred.vx = mx * speedTarget;
+      this.pred.vz = mz * speedTarget;
+    }
     this.pred.x += this.pred.vx * dt;
     this.pred.z += this.pred.vz * dt;
     if (Math.hypot(this.pred.vx, this.pred.vz) > 0.4) {

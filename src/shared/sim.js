@@ -11,6 +11,26 @@ const G = 9.81;
 const HALF_L = PITCH.halfL;
 const HALF_W = PITCH.halfW;
 
+// Locomotion and ball-contact constants. These are gameplay values, tuned to
+// real match research: acceleration falls with speed, braking is faster than
+// acceleration, and turning gets slower the faster a player runs.
+const LOCO = {
+  accelBase: 3.15,      // m/s^2 at a standstill (plus attributes)
+  accelAttr: 0.026,     // extra acceleration per point of pace/physicality
+  brakeBase: 6.9,       // m/s^2 when the stick is released
+  brakeAttr: 0.022,
+  turnWalk: 9.0,        // rad/s at walking pace
+  turnSprint: 2.4,      // rad/s at full sprint
+  onBall: 0.88,         // ball carriers are slower
+  onBallSprint: 0.82,
+};
+
+const TOUCH = {
+  baseInterval: 0.42,   // seconds between touches while walking
+  intervalPerSpeed: 0.026,
+  minInterval: 0.21,
+};
+
 const ROLE_GROUP = {
   GK: 'gk', CB: 'def', LB: 'def', RB: 'def', LWB: 'def', RWB: 'def',
   CDM: 'mid', CM: 'mid', CAM: 'mid', LM: 'mid', RM: 'mid',
@@ -81,7 +101,7 @@ export class Match {
           humanId: null,
           humanName: null,
           input: null,
-          anim: { kick: 0, tackle: 0, slide: 0, dive: 0, celebrate: 0, jump: 0 },
+          anim: { kick: 0, tackle: 0, slide: 0, dive: 0, celebrate: 0, jump: 0, touch: 0, touchFoot: 0, plant: 0 },
           cooldown: 0,
           think: Math.random() * 0.2,
           sentOff: false,
@@ -89,6 +109,16 @@ export class Match {
           offside: false,
           diveTarget: 0,
           hold: 0,
+          // Physical state: touches are real impulses from the feet.
+          touchT: 0,
+          foot: 0,
+          motion: 'stand',
+          lean: 0,
+          lateral: 0,
+          plantT: 0,
+          pendingKick: null,
+          lastTouchT: -9,
+          pokeCd: 0,
         };
         this.players.push(p);
         this.byId.set(p.id, p);
@@ -110,7 +140,10 @@ export class Match {
     }
     if (!this.localHumanId && this.humanPlayers.size) this.localHumanId = [...this.humanPlayers.keys()][0];
 
-    this.ball = { x: 0, z: 0, y: BALL_R, vx: 0, vz: 0, vy: 0, spin: 0, owner: null, lastTouch: null, lastTeam: null, noTouch: 0 };
+    this.ball = {
+      x: 0, z: 0, y: BALL_R, vx: 0, vz: 0, vy: 0, spin: 0, topSpin: 0,
+      owner: null, lastTouch: null, lastTeam: null, noTouch: 0, _px: 0, _pz: 0,
+    };
     this.score = [0, 0];
     this.clock = 0;
     this.t = 0;
@@ -133,9 +166,9 @@ export class Match {
     this.stats = {
       possession: [0, 0], shots: [0, 0], onTarget: [0, 0], passes: [0, 0], passesOk: [0, 0],
       tackles: [0, 0], fouls: [0, 0], corners: [0, 0], offsides: [0, 0], saves: [0, 0],
-      yellow: [0, 0], red: [0, 0],
+      yellow: [0, 0], red: [0, 0], touches: [0, 0],
     };
-    this.debug = { goals: 0, saved: 0, blocked: 0, wide: 0, post: 0 };
+    this.debug = { goals: 0, saved: 0, blocked: 0, wide: 0, post: 0, kicks: 0, canceled: 0 };
     this.kickoff(this.firstKick);
   }
 
@@ -216,7 +249,10 @@ export class Match {
     this.restart = null;
     this.offside = null;
     this.kickoffTeam = team;
-    this.ball = { x: 0, z: 0, y: BALL_R, vx: 0, vz: 0, vy: 0, spin: 0, owner: null, lastTouch: null, lastTeam: null, noTouch: 0 };
+    this.ball = {
+      x: 0, z: 0, y: BALL_R, vx: 0, vz: 0, vy: 0, spin: 0, topSpin: 0,
+      owner: null, lastTouch: null, lastTeam: null, noTouch: 0, _px: 0, _pz: 0,
+    };
 
     for (const p of this.players) {
       const dir = p.dir;
@@ -229,7 +265,9 @@ export class Match {
         p.z = dir * p.slotDef.z * (HALF_W - 5);
       }
       p.y = 0; p.vx = 0; p.vz = 0; p.facing = dir > 0 ? 0 : Math.PI;
-      p.anim = { kick: 0, tackle: 0, slide: 0, dive: 0, celebrate: 0, jump: 0 };
+      p.anim = { kick: 0, tackle: 0, slide: 0, dive: 0, celebrate: 0, jump: 0, touch: 0, touchFoot: 0, plant: 0 };
+      p.touchT = 0; p.foot = 0; p.motion = 'stand'; p.lean = 0; p.lateral = 0;
+      p.plantT = 0; p.pendingKick = null; p.speed = 0;
       p.offside = false;
       p.input = null;
     }
@@ -238,7 +276,8 @@ export class Match {
       this.activePlayers(team).find((p) => p.group === 'att') ||
       this.activePlayers(team)[0];
     if (taker) {
-      taker.x = -taker.dir * 1.1;
+      // Stand next to the ball, not a metre away from it.
+      taker.x = -taker.dir * 0.45;
       taker.z = 0;
       taker.facing = taker.dir > 0 ? 0 : Math.PI;
       this.kickoffTaker = taker;
@@ -272,6 +311,11 @@ export class Match {
     this.markT -= dt;
     for (const p of this.players) {
       if (p.anim.kick > 0) p.anim.kick = Math.max(0, p.anim.kick - dt * 2.6);
+      if (p.anim.touch > 0) p.anim.touch = Math.max(0, p.anim.touch - dt * 3.2);
+      if (p.anim.plant > 0) p.anim.plant = Math.max(0, p.anim.plant - dt * 4.5);
+      if (p.plantT > 0) p.plantT = Math.max(0, p.plantT - dt);
+      if (p.touchT > 0) p.touchT = Math.max(0, p.touchT - dt);
+      if (p.pokeCd > 0) p.pokeCd = Math.max(0, p.pokeCd - dt);
       if (p.anim.tackle > 0) p.anim.tackle = Math.max(0, p.anim.tackle - dt * 2.4);
       if (p.anim.slide > 0) p.anim.slide = Math.max(0, p.anim.slide - dt * 1.7);
       if (p.anim.dive > 0) p.anim.dive = Math.max(0, p.anim.dive - dt * 1.6);
@@ -338,6 +382,7 @@ export class Match {
 
     this.movePlayers(dt);
     this.playerCollisions();
+    this.resolvePendingKicks();
     this.dribble(dt);
     this.ballPhysics(dt, false);
     if (!Number.isFinite(this.ball.x) || !Number.isFinite(this.ball.z) || !Number.isFinite(this.ball.y)) {
@@ -355,6 +400,7 @@ export class Match {
   movePlayers(dt) {
     for (const p of this.players) {
       if (p.sentOff) continue;
+      const oldSpeed = p.speed || 0;
       if (p.anim.slide > 0) {
         // Sliding players keep their momentum and do not steer.
         p.vx *= Math.exp(-2.6 * dt);
@@ -362,16 +408,33 @@ export class Match {
         p.x += p.vx * dt;
         p.z += p.vz * dt;
         p.speed = Math.hypot(p.vx, p.vz);
-        continue;
+        p.motion = 'slide';
+      } else {
+        if (p.humanId && p.input) this.humanMove(p, dt);
+        else aiUpdate(this, p, dt);
+        p.x += p.vx * dt;
+        p.z += p.vz * dt;
+        p.speed = Math.hypot(p.vx, p.vz);
+        const speedLimit = this.maxSpeed(p, true);
+        if (p.speed > speedLimit) { const f = speedLimit / p.speed; p.vx *= f; p.vz *= f; p.speed = speedLimit; }
+        const agility = p.attrs.dribbling * 0.4 + p.attrs.physicality * 0.3 + p.attrs.pace * 0.3;
+        const sp = p.speed;
+        p.motion = sp < 0.25 ? 'stand' : sp < 2.3 ? 'walk' : sp < 4.4 ? 'jog' : sp < 6.4 ? 'run' : 'sprint';
+        if (sp > 0.3) {
+          if (p.backpedal) {
+            p.motion = 'back';
+            p.backpedal = false;
+          } else {
+            const want = Math.atan2(p.vz, p.vx);
+            const maxTurn = (LOCO.turnWalk - (LOCO.turnWalk - LOCO.turnSprint) * clamp(sp / 8.8, 0, 1)) * (0.72 + agility / 240);
+            p.facing = wrapAngle(p.facing + clamp(wrapAngle(want - p.facing), -maxTurn * dt, maxTurn * dt));
+          }
+        }
+        // Sideways momentum makes the body lean into the move.
+        const sideV = p.vx * Math.sin(p.facing) - p.vz * Math.cos(p.facing);
+        p.lateral = clamp(sideV * 0.09, -0.55, 0.55);
+        p.lean = clamp(clamp((p.speed - oldSpeed) / dt, -8, 8) * 0.012, -0.1, 0.14);
       }
-      if (p.humanId && p.input) this.humanMove(p, dt);
-      else aiUpdate(this, p, dt);
-      p.x += p.vx * dt;
-      p.z += p.vz * dt;
-      p.speed = Math.hypot(p.vx, p.vz);
-      const speedLimit = this.maxSpeed(p, true);
-      if (p.speed > speedLimit) { const f = speedLimit / p.speed; p.vx *= f; p.vz *= f; p.speed = speedLimit; }
-      if (p.speed > 0.35) p.facing = wrapAngle(lerp(p.facing, Math.atan2(p.vz, p.vx), 1 - Math.exp(-9 * dt)));
       // Keep bodies near the field, keepers close to their box.
       p.x = clamp(p.x, -HALF_L - 3.5, HALF_L + 3.5);
       p.z = clamp(p.z, -HALF_W - 3.5, HALF_W + 3.5);
@@ -382,6 +445,46 @@ export class Match {
     }
   }
 
+  // Turn velocity toward a desired velocity with a speed-dependent yaw limit.
+  // This is what gives players weight: they cannot change direction instantly.
+  steer(p, dvx, dvz, dt) {
+    let targetSpeed = Math.hypot(dvx, dvz);
+    let speed = Math.hypot(p.vx, p.vz);
+    if (targetSpeed < 0.06) { this.brake(p, dt); return; }
+    const desiredAngle = Math.atan2(dvz, dvx);
+    let angle = speed > 0.35 ? Math.atan2(p.vz, p.vx) : desiredAngle;
+    const diff = wrapAngle(desiredAngle - angle);
+    const agility = p.attrs.dribbling * 0.45 + p.attrs.physicality * 0.25 + p.attrs.pace * 0.3;
+    const top = Math.max(4, this.maxSpeed(p, true));
+    const turnRate = (LOCO.turnWalk - (LOCO.turnWalk - LOCO.turnSprint) * clamp(speed / top, 0, 1)) * (0.72 + agility / 240);
+    // A sharp cut at speed needs a foot plant and costs momentum.
+    if (Math.abs(diff) > 1.15 && speed > 4.2) { p.plantT = Math.max(p.plantT, 0.13); p.anim.plant = 1; }
+    const turn = clamp(diff, -turnRate * dt, turnRate * dt);
+    angle = wrapAngle(angle + turn);
+    if (Math.abs(diff) > 1.0) targetSpeed *= clamp(1 - (Math.abs(diff) - 1.0) * 0.42, 0.35, 1);
+    const accelLimit = (LOCO.accelBase + p.attrs.physicality * LOCO.accelAttr + p.attrs.pace * 0.014) * (1 - 0.4 * clamp(speed / top, 0, 1));
+    const brakeLimit = LOCO.brakeBase + p.attrs.physicality * LOCO.brakeAttr;
+    const align = Math.max(0, Math.cos(diff));
+    let next;
+    if (targetSpeed >= speed) next = Math.min(targetSpeed, speed + accelLimit * (0.3 + 0.7 * align) * dt);
+    else next = Math.max(targetSpeed, speed - brakeLimit * dt);
+    next = Math.max(0, next);
+    if (p.plantT > 0) next = Math.min(next, Math.max(speed * 0.93, speed - 2.2 * dt));
+    p.vx = Math.cos(angle) * next;
+    p.vz = Math.sin(angle) * next;
+    p.speed = next;
+  }
+
+  brake(p, dt) {
+    const sp = Math.hypot(p.vx, p.vz);
+    if (sp < 0.06) { p.vx = 0; p.vz = 0; p.speed = 0; return; }
+    const dec = (LOCO.brakeBase + p.attrs.physicality * LOCO.brakeAttr) * dt;
+    const next = Math.max(0, sp - dec);
+    p.vx = (p.vx / sp) * next;
+    p.vz = (p.vz / sp) * next;
+    p.speed = next;
+  }
+
   playerCollisions() {
     const ps = this.activePlayers();
     for (let i = 0; i < ps.length; i++) {
@@ -390,57 +493,100 @@ export class Match {
         const b = ps[j];
         const dx = b.x - a.x, dz = b.z - a.z;
         const d2 = dx * dx + dz * dz;
-        const min = 1.05;
+        const min = 1.06;
         if (d2 >= min * min || d2 < 1e-6) continue;
         const d = Math.sqrt(d2);
-        const push = (min - d) * 0.5;
         const ux = dx / d, uz = dz / d;
-        a.x -= ux * push; a.z -= uz * push;
-        b.x += ux * push; b.z += uz * push;
+        // Weight the separation by strength. Nobody teleports through a body.
+        const sa = 55 + a.attrs.physicality * 0.6;
+        const sb = 55 + b.attrs.physicality * 0.6;
+        const invA = 1 / sa, invB = 1 / sb, inv = invA + invB;
+        const pen = min - d;
+        a.x -= ux * pen * (invA / inv); a.z -= uz * pen * (invA / inv);
+        b.x += ux * pen * (invB / inv); b.z += uz * pen * (invB / inv);
         const rel = (a.vx - b.vx) * ux + (a.vz - b.vz) * uz;
         if (rel > 0) {
-          const imp = rel * 0.42;
-          a.vx -= ux * imp; a.vz -= uz * imp;
-          b.vx += ux * imp; b.vz += uz * imp;
+          const imp = rel * 0.5;
+          a.vx -= ux * imp * (invA / inv); a.vz -= uz * imp * (invA / inv);
+          b.vx += ux * imp * (invB / inv); b.vz += uz * imp * (invB / inv);
+          if (rel > 3.4) {
+            const stagger = clamp((rel - 3.4) * 0.06, 0, 0.22);
+            const weaker = a.attrs.balance === undefined ? a : a;
+            if ((a.attrs.physicality || 50) < (b.attrs.physicality || 50)) a.anim.tackle = Math.max(a.anim.tackle, stagger);
+            else b.anim.tackle = Math.max(b.anim.tackle, stagger);
+          }
         }
       }
     }
-    const ball = this.ball;
-    if (ball.owner || ball.y > 1.9 || ball.noTouch > 0) return;
+  }
+
+  // Ball against feet and bodies, swept so a fast shot cannot pass through.
+  ballCollisions(ps, px, pz) {
+    const b = this.ball;
+    if (b.y > (b.owner ? 1.05 : 1.9)) return;
+    const shotBall = b.lastKickType === 'shoot' || b.lastKickType === 'power' ||
+      b.lastKickType === 'finesse' || b.lastKickType === 'chip' || b.lastKickType === 'penalty';
+    const fastBall = Math.hypot(b.vx, b.vz) > 12;
+    let best = null, bestT = 1.01;
     for (const p of ps) {
-      const dx = ball.x - p.x, dz = ball.z - p.z;
-      const d2 = dx * dx + dz * dz;
-      const r = p.gk ? 0.75 : 0.3;
-      if (d2 > r * r || d2 < 1e-6) continue;
-      if (ball.y > 0.5) continue;
-      if (ball.noTouch <= 0 && ball.y < 1.35 && Math.hypot(ball.vx, ball.vz) < 9) {
-        this.claimBallFor(p, 1.5);
+      if (b.owner === p) continue;
+      // A fast shot is the goalkeeper's to stop, with hands, not a body block.
+      if (p.gk && shotBall && fastBall) continue;
+      if (b.kickerLock > 0 && p.id === b.kickerId) continue;
+      const r = (p.gk ? 0.62 : 0.48) + BALL_R;
+      const hit = segmentCircle(px, pz, b.x, b.z, p.x, p.z, r);
+      if (hit && hit.t < bestT) { best = { p, hit }; bestT = hit.t; }
+    }
+    if (!best) return;
+    const { p, hit } = best;
+    b.x = hit.cx + hit.nx * (0.49 + BALL_R);
+    b.z = hit.cz + hit.nz * (0.49 + BALL_R);
+    const vn = b.vx * hit.nx + b.vz * hit.nz;
+    const speed = Math.hypot(b.vx, b.vz);
+    // A carrier can shield the ball. Defenders must win it with a timed poke,
+    // not by brushing against it every frame.
+    if (b.owner && b.owner !== p) {
+      if (p.pokeCd > 0) return;
+      p.pokeCd = 0.42;
+      const own = b.owner;
+      const keep = clamp(0.18 + own.attrs.dribbling / 210 + own.attrs.physicality / 500 - speed / 45, 0.08, 0.78);
+      if (Math.random() < keep) {
+        b.vx += hit.nx * 0.8;
+        b.vz += hit.nz * 0.8;
+        b.noTouch = 0.06;
+        p.anim.tackle = Math.max(p.anim.tackle, 0.1);
         return;
       }
-      const d = Math.sqrt(d2);
-      const ux = dx / d, uz = dz / d;
-      const vn = ball.vx * ux + ball.vz * uz;
-      if (vn < 0) {
-        ball.vx -= 1.55 * vn * ux;
-        ball.vz -= 1.55 * vn * uz;
-        ball.vx *= 0.6; ball.vz *= 0.6;
-        ball.lastTouch = p;
-        ball.lastTeam = p.team;
-        ball.noTouch = 0.05;
-        if (this.t - (this.lastShotT || -9) < 0.9) this.debug.blocked++;
-      }
-      ball.x = p.x + ux * (r + 0.02);
-      ball.z = p.z + uz * (r + 0.02);
-      return;
+      b.owner = null;
+      b.noTouch = 0.06;
+    }
+    // A pass is received with a touch, not bounced off the body. Shots still
+    // hit the body and deflect.
+    const isShot = b.lastKickType === 'shoot' || b.lastKickType === 'power' ||
+      b.lastKickType === 'finesse' || b.lastKickType === 'chip' || b.lastKickType === 'penalty';
+    if (vn < 0 && !isShot && b.noTouch <= 0 && speed < 17) {
+      if (this.claimBallFor(p, 1.0)) return;
+    }
+    if (vn < 0) {
+      // Body contact is inelastic: it absorbs most of the ball's speed.
+      b.vx -= 1.35 * vn * hit.nx;
+      b.vz -= 1.35 * vn * hit.nz;
+      b.vx *= 0.55; b.vz *= 0.55;
+      b.lastTouch = p; b.lastTeam = p.team; b.noTouch = 0.06;
+      b.spin *= 0.5;
+      p.anim.tackle = Math.max(p.anim.tackle, 0.12);
+      if (this.t - (this.lastShotT || -9) < 0.9) this.debug.blocked++;
+    } else if (speed < 9 && b.noTouch <= 0) {
+      this.claimBallFor(p, 1.1);
     }
   }
 
   maxSpeed(p, allowSprint = true) {
-    const base = 5.25 + (p.attrs.pace / 100) * 2.55;
+    const base = 5.15 + (p.attrs.pace / 100) * 2.65;
     const tactic = this.tactics[p.team] === 'Attacking' ? 1.02 : 1;
     const stamina = 0.82 + (p.stamina / 100) * 0.18;
     const diff = p.humanId ? 1 : this.diff.speed;
-    const sprint = allowSprint ? 1.16 : 1;
+    const sprint = allowSprint ? 1.17 : 1;
     return base * sprint * stamina * diff * tactic;
   }
 
@@ -450,19 +596,35 @@ export class Match {
     const m = Math.hypot(mx, mz);
     if (m > 1) { mx /= m; mz /= m; }
     const sprint = !!inp.sprint && p.stamina > 5;
-    const speed = this.maxSpeed(p, sprint) * (m > 0.05 ? 1 : 0);
-    const accel = 14 + p.attrs.dribbling * 0.06;
-    const t = 1 - Math.exp(-accel * dt);
-    p.vx = lerp(p.vx, mx * speed, t);
-    p.vz = lerp(p.vz, mz * speed, t);
+    const onBall = this.ball.owner === p;
+    const prevSpeed = Math.hypot(p.vx, p.vz);
+    const top = this.maxSpeed(p, sprint);
+    let target = top * (sprint ? 1 : 0.86);
+    if (m < 0.35) target = top * 0.4;
+    else if (m < 0.7) target = top * 0.7;
+    if (onBall) target *= sprint ? LOCO.onBallSprint : LOCO.onBall;
+    if (inp.jockey) target *= 0.5;
+    const forwardDot = mx * Math.cos(p.facing) + mz * Math.sin(p.facing);
+    const back = m > 0.2 && forwardDot < -0.45 && !onBall && prevSpeed < 6;
+    if (back) { target *= 0.55; p.backpedal = true; }
+    // Steer takes a velocity vector: normalise the stick first, then scale.
+    const ux = m > 1e-4 ? mx / m : 0;
+    const uz = m > 1e-4 ? mz / m : 0;
+    this.steer(p, ux * target, uz * target, dt);
+    if (back) {
+      // Defenders keep their eyes on the ball while retreating.
+      const threat = this.ball.owner && this.ball.owner.team !== p.team ? this.ball.owner : this.ball;
+      const want = Math.atan2(threat.z - p.z, threat.x - p.x);
+      const lim = 4.2 * dt;
+      p.facing = wrapAngle(p.facing + clamp(wrapAngle(want - p.facing), -lim, lim));
+    }
+    // First step from a standstill is a real touch, not a magnet.
+    if (onBall && prevSpeed < 0.3 && p.speed > 0.6) p.touchT = 0;
     p.faceGoal = false;
     if (inp.kick) {
       const k = inp.kick;
       inp.kick = null;
       this.humanAction(p, k);
-    }
-    if (inp.jockey) {
-      p.vx *= 0.55; p.vz *= 0.55;
     }
   }
 
@@ -490,7 +652,20 @@ export class Match {
     if (dist2(p.x, p.z, b.x, b.z) < 5) this.tryTackle(p, false);
   }
 
+  // A kick is an intent. The foot meets the ball a moment later, when the
+  // swing animation reaches contact. This is shared by humans and AI.
   humanKick(p, k) {
+    if (!p || !k || !k.type) return;
+    if (p.pendingKick) return;
+    const shot = k.type === 'shoot' || k.type === 'power' || k.type === 'finesse' || k.type === 'chip';
+    const delay = shot ? 0.115 : 0.075;
+    this.debug.kicks++;
+    p.pendingKick = { ...k, at: this.t + delay };
+    p.anim.kick = 1;
+    p.touchT = Math.max(p.touchT || 0, delay + 0.06);
+  }
+
+  executeKick(p, k) {
     const b = this.ball;
     const type = k.type;
     const aimX = k.ax || 0, aimZ = k.az || 0;
@@ -531,7 +706,7 @@ export class Match {
       if (type === 'chip') { speed = 15 + power * 7; loft = 7.5 + power * 3; }
       // Accuracy falls with distance and pressure.
       const pressure = this.nearestOpponentDist(p);
-      const spread = (3.2 + dist * 0.17) * clamp(1.12 - p.attrs.shooting / 200, 0.25, 1) * (pressure < 2.5 ? 1.3 : 1) * this.diff.error;
+      const spread = (2.4 + dist * 0.13) * clamp(1.12 - p.attrs.shooting / 200, 0.25, 1) * (pressure < 2.5 ? 1.25 : 1) * this.diff.error;
       tz = clamp(tz + (Math.random() - 0.5) * spread, -8, 8);
       this.kickBall(p, type, speed, goalX, tz, loft, spin);
       return;
@@ -640,9 +815,15 @@ export class Match {
     b.owner = null;
     b.vx = (dx / d) * speed;
     b.vz = (dz / d) * speed;
+    // Carry some body momentum into the strike.
+    if (type !== 'penalty' && type !== 'goalkick') {
+      b.vx += (p.vx || 0) * 0.22;
+      b.vz += (p.vz || 0) * 0.22;
+    }
     b.vy = loft;
     b.spin = spin;
     b.noTouch = 0.2;
+    b.topSpin = type === 'chip' ? 7 : type === 'finesse' ? 4 : type === 'shoot' || type === 'power' ? 1.4 : 0.5;
     b.lastKickType = type;
     b.lastTouch = p;
     b.lastTeam = p.team;
@@ -714,7 +895,7 @@ export class Match {
       b.owner = null;
       const ang = Math.atan2(owner.z - p.z, owner.x - p.x) + (Math.random() - 0.5) * 1.1;
       b.vx = Math.cos(ang) * 3.4; b.vz = Math.sin(ang) * 3.4;
-      b.lastTouch = p; b.lastTeam = p.team; b.noTouch = 0.05;
+      b.lastTouch = p; b.lastTeam = p.team; b.noTouch = 0.22;
       p.anim.tackle = 1;
       this.emit('tackle', { team: p.team, player: p.name, message: `${p.name} wins the ball` });
     } else if (slide) {
@@ -806,7 +987,9 @@ export class Match {
     if (b.noTouch > 0) return false;
     if (b.kickerLock > 0 && b.kickerId === p.id) return false;
     if (this.phase !== 'play' && this.phase !== 'penalty') return false;
-    if (Math.sqrt(dist2(p.x, p.z, b.x, b.z)) > radius) return false;
+    // Control needs contact. No claiming a ball from two metres away.
+    const maxReach = p.gk ? 1.5 : 1.15;
+    if (Math.sqrt(dist2(p.x, p.z, b.x, b.z)) > Math.min(radius, maxReach)) return false;
     if (this.offside && this.offside.team === p.team && p.offside) {
       const spot = { x: p.x, z: p.z };
       this.offside = null;
@@ -820,119 +1003,331 @@ export class Match {
     b.lastTeam = p.team;
     b.noTouch = 0;
     if (this.offside && this.offside.team !== p.team) this.offside = null;
+    // The foot controls the ball through a touch, not through a position lock.
+    this.firstTouch(p);
     return true;
   }
 
+  // A physical first touch: cushion, redirect, or let the ball run. The ball
+  // never moves to the player. The player's foot changes its velocity only.
+  firstTouch(p) {
+    const b = this.ball;
+    const speed = Math.hypot(b.vx, b.vz);
+    const hasInput = p.input && Math.hypot(p.input.mx || 0, p.input.mz || 0) > 0.2;
+    const want = hasInput ? Math.atan2(p.input.mz, p.input.mx) : (p.speed > 1.2 ? Math.atan2(p.vz, p.vx) : p.facing);
+    const control = clamp((p.attrs.dribbling * 0.6 + p.attrs.physicality * 0.25 + p.attrs.passing * 0.15) / 100, 0.25, 1);
+    const pressure = this.nearestOpponentDist(p);
+    const sprinting = p.speed > 6.2;
+    const err = clamp(0.08 + speed * 0.013 + pressure * 0.025 + (sprinting ? 0.1 : 0) - control * 0.16, 0.03, 0.6);
+    const exitAngle = want + (Math.random() - 0.5) * err * 2.2;
+    let exitSpeed;
+    if (b.y > 0.9) exitSpeed = speed * 0.22;
+    else if (speed < 3) exitSpeed = speed * 0.2;
+    else exitSpeed = clamp(speed * (0.5 - err * 0.4), 0.8, 9);
+    if (speed > 11 && Math.random() < err * 0.6) exitSpeed *= 1.9;
+    // A first touch cushions the ball. It does not stop dead at the boot.
+    exitSpeed = clamp(exitSpeed, 0.6, 3.2 + p.speed * 0.55);
+    b.vx = Math.cos(exitAngle) * exitSpeed;
+    b.vz = Math.sin(exitAngle) * exitSpeed;
+    if (b.y < 0.5) b.y = BALL_R;
+    b.vy = 0;
+    b.spin *= 0.35;
+    b.topSpin = 0;
+    b.noTouch = 0.14;
+    b.lastTouch = p; b.lastTeam = p.team; b.lastKickType = 'touch';
+    p.touchT = 0.2;
+    p.lastTouchT = this.t;
+    p.anim.touch = 1; p.anim.touchFoot = p.foot;
+    p.foot = p.foot ? 0 : 1;
+    this.stats.touches[p.team]++;
+    b.owner = exitSpeed > 7.4 ? null : p;
+  }
+
+  // One foot contact while dribbling. Spacing changes with speed; a heavy
+  // touch at speed or in a sharp turn lets the ball run away.
   dribble(dt) {
     const b = this.ball;
-    let o = b.owner;
+    const o = b.owner;
     if (!o) return;
     if (o.sentOff) { b.owner = null; return; }
+    if (o.pendingKick) return;
+    const dx = b.x - o.x, dz = b.z - o.z;
+    const d = Math.hypot(dx, dz);
     const sp = o.speed;
-    const lead = 0.42 + sp * 0.045;
-    const tx = o.x + Math.cos(o.facing) * lead;
-    const tz = o.z + Math.sin(o.facing) * lead;
-    const dx = tx - b.x, dz = tz - b.z;
-    b.vx += (dx * 46 - b.vx * 9.5) * dt;
-    b.vz += (dz * 46 - b.vz * 9.5) * dt;
-    const bs = Math.hypot(b.vx, b.vz);
-    const maxBall = sp + 4.2;
-    if (bs > maxBall) { b.vx = (b.vx / bs) * maxBall; b.vz = (b.vz / bs) * maxBall; }
-    b.x += b.vx * dt;
-    b.z += b.vz * dt;
-    b.y = BALL_R;
-    b.vy = 0;
-    b.spin *= 0.9;
-    if (Math.hypot(o.x - b.x, o.z - b.z) > 3.1) {
+    const maxDist = 2.05 + Math.min(1.5, sp * 0.19);
+    if (d > maxDist || b.y > 1.9) {
       b.owner = null;
-      b.noTouch = 0.12;
+      b.noTouch = 0.06;
+      o.touchT = 0.08;
+      return;
     }
-    if (o.anim.slide > 0 && Math.random() < 0.4) { b.owner = null; b.noTouch = 0.1; }
+    const reach = 0.68 + Math.min(0.48, sp * 0.06);
+    const rel = Math.hypot(b.vx - o.vx, b.vz - o.vz);
+    // A sharp change of direction is a real touch. The next foot reaches for
+    // the ball and drags it into the new line.
+    let desiredAngle = o.facing;
+    if (o.humanId && o.input) {
+      const ix = o.input.mx || 0, iz = o.input.mz || 0;
+      if (Math.hypot(ix, iz) > 0.2) desiredAngle = Math.atan2(iz, ix);
+    }
+    if (Math.abs(wrapAngle(desiredAngle - o.facing)) > 0.55 && d < 2.6 && o.touchT <= 0 && b.y < 0.7) {
+      this.turnTouch(o, desiredAngle);
+      o.touchT = 0.19;
+      return;
+    }
+    // Coming to a stop: a sole touch settles the ball near the feet instead
+    // of letting it roll away.
+    const bSpeed = Math.hypot(b.vx, b.vz);
+    // Sole on the ball while slowing: the carrier keeps the ball close instead
+    // of letting it run away after the last push.
+    const hasInput = o.humanId && o.input && Math.hypot(o.input.mx || 0, o.input.mz || 0) > 0.15;
+    if (!hasInput && sp < 5.5 && d < 1.4 && bSpeed > 0.5) {
+      const drag = Math.exp(-3.6 * dt);
+      b.vx *= drag; b.vz *= drag;
+      if (o.touchT <= 0) {
+        o.anim.touch = 1; o.anim.touchFoot = o.foot;
+        o.foot = o.foot ? 0 : 1;
+        o.lastTouchT = this.t;
+        o.touchT = 0.24;
+        b.lastTouch = o; b.lastTeam = o.team; b.lastKickType = 'touch';
+        this.stats.touches[o.team]++;
+      }
+    }
+    if (sp < 2.2 && d < 1.45 && bSpeed > 0.45 && o.touchT <= 0) {
+      b.vx = o.vx * 0.2 + Math.cos(o.facing) * 0.15;
+      b.vz = o.vz * 0.2 + Math.sin(o.facing) * 0.15;
+      b.noTouch = 0.05;
+      b.lastTouch = o; b.lastTeam = o.team; b.lastKickType = 'touch';
+      o.anim.touch = 1; o.anim.touchFoot = o.foot; o.foot = o.foot ? 0 : 1;
+      o.lastTouchT = this.t;
+      this.stats.touches[o.team]++;
+      o.touchT = 0.22;
+      return;
+    }
+    // Turning hard: reach for the ball with the next foot and drag it around.
+    const vin = sp > 0.4 ? Math.atan2(o.vz, o.vx) : o.facing;
+    const turning = Math.abs(wrapAngle(vin - o.facing)) > 0.5;
+    if (o.touchT > 0 || d > reach + (turning ? 1.5 : 0.35) || b.y > 0.55) return;
+    const ahead = dx * Math.cos(o.facing) + dz * Math.sin(o.facing);
+    if (sp < 0.25 && rel < 1.2 && ahead < 0.45) { o.touchT = 0.08; return; }
+    this.footTouch(o);
+    o.touchT = clamp(TOUCH.baseInterval - sp * TOUCH.intervalPerSpeed, TOUCH.minInterval, 0.4)
+      * (0.85 + Math.random() * 0.3);
+  }
+
+  turnTouch(o, angle) {
+    const b = this.ball;
+    const speed = Math.max(1.8, o.speed * 0.58);
+    b.vx = Math.cos(angle) * speed;
+    b.vz = Math.sin(angle) * speed;
+    b.vy = 0;
+    b.y = Math.max(BALL_R, b.y);
+    b.spin = (o.foot ? 1 : -1) * (1.5 + o.speed * 0.2);
+    b.topSpin = speed * 0.7;
+    b.lastTouch = o; b.lastTeam = o.team; b.lastKickType = 'touch'; b.noTouch = 0.06;
+    o.lastTouchT = this.t;
+    o.anim.touch = 1; o.anim.touchFoot = o.foot;
+    o.foot = o.foot ? 0 : 1;
+    o.touchT = 0.19;
+    this.stats.touches[o.team]++;
+  }
+
+  footTouch(o) {
+    const b = this.ball;
+    const sp = o.speed;
+    const control = clamp((o.attrs.dribbling * 0.65 + o.attrs.passing * 0.15 + o.attrs.physicality * 0.2) / 100, 0.25, 1);
+    const velAngle = sp > 0.4 ? Math.atan2(o.vz, o.vx) : o.facing;
+    const turn = Math.abs(wrapAngle(velAngle - o.facing));
+    const pressure = this.nearestOpponentDist(o);
+    const err = clamp(0.035 + (sp / 9) * 0.11 + turn * 0.06 + (pressure < 2.5 ? 0.035 : 0) - control * 0.09, 0.01, 0.24);
+    const footSide = o.foot ? 1 : -1;
+    const angle = o.facing + (Math.random() - 0.5) * err * 2 + footSide * 0.06;
+    let push = 1.0 + sp * 0.65;
+    const incoming = b.vx * Math.cos(o.facing) + b.vz * Math.sin(o.facing);
+    if (incoming < -0.4) push = Math.max(0.55, push + incoming * 0.35);
+    const heavy = Math.random() < clamp(sp * 0.012 + turn * 0.08 - control * 0.08, 0.002, 0.16);
+    if (heavy) push *= 1.6;
+    const targetVx = o.vx * 0.45 + Math.cos(angle) * push;
+    const targetVz = o.vz * 0.45 + Math.sin(angle) * push;
+    if (turn > 0.5) {
+      // A reaching touch drags the ball into the new direction instead of
+      // letting its old momentum carry it away.
+      b.vx = Math.cos(angle) * Math.max(push, o.speed * 0.7);
+      b.vz = Math.sin(angle) * Math.max(push, o.speed * 0.7);
+    } else {
+      b.vx = b.vx * 0.18 + targetVx * 0.82;
+      b.vz = b.vz * 0.18 + targetVz * 0.82;
+    }
+    b.y = Math.max(BALL_R, b.y);
+    b.vy = 0;
+    b.spin = footSide * (1.2 + sp * 0.3) * (heavy ? 1.8 : 1);
+    b.topSpin = push * (0.8 + sp * 0.1);
+    b.lastTouch = o; b.lastTeam = o.team; b.lastKickType = 'touch'; b.noTouch = 0.05;
+    o.lastTouchT = this.t;
+    o.foot = o.foot ? 0 : 1;
+    o.anim.touch = 1;
+    o.anim.touchFoot = o.foot;
+    o.anim.kick = Math.max(o.anim.kick, 0.2);
+    this.stats.touches[o.team]++;
+  }
+
+  resolvePendingKicks() {
+    for (const p of this.players) {
+      const pk = p.pendingKick;
+      if (!pk || this.t < pk.at) continue;
+      p.pendingKick = null;
+      if (p.sentOff) continue;
+      const b = this.ball;
+      if (b.owner !== p) { this.debug.canceled++; continue; }
+      if (Math.hypot(b.x - p.x, b.z - p.z) > 2.6 || b.y > 1.6) { this.debug.canceled++; continue; }
+      this.executeKick(p, pk);
+      p.touchT = 0.28;
+    }
   }
 
   ballPhysics(dt, inGoalPhase) {
     const b = this.ball;
-    if (b.owner) return;
-    this._prevBall = { x: b.x, z: b.z };
-    const speed = Math.hypot(b.vx, b.vz);
-    // Magnus effect from spin, horizontal curve.
-    if (Math.abs(b.spin) > 0.5 && speed > 0.5) {
-      const nx = -b.vz / speed, nz = b.vx / speed;
-      b.vx += nx * b.spin * 0.085 * dt;
-      b.vz += nz * b.spin * 0.085 * dt;
-      b.spin *= (1 - 0.55 * dt);
-    }
-    b.vy -= G * dt;
-    const drag = 0.0068 * speed * speed;
-    if (speed > 0.1) {
-      b.vx -= (b.vx / speed) * drag * dt * Math.sign(1);
-      b.vz -= (b.vz / speed) * drag * dt * Math.sign(1);
-    }
-    b.x += b.vx * dt;
-    b.z += b.vz * dt;
-    b.y += b.vy * dt;
-
-    if (b.y <= BALL_R) {
-      b.y = BALL_R;
-      if (b.vy < -0.8) {
-        b.vy = -b.vy * 0.56;
-        b.vx *= 0.86; b.vz *= 0.86; b.spin *= 0.7;
-        if (Math.abs(b.vy) < 0.8) b.vy = 0;
-      } else {
-        b.vy = 0;
-        const sp = Math.hypot(b.vx, b.vz);
-        if (sp > 0) {
-          const dec = Math.min(sp, (1.15 + sp * 0.035) * dt);
-          b.vx -= (b.vx / sp) * dec;
-          b.vz -= (b.vz / sp) * dec;
-        }
+    const px0 = b.x, pz0 = b.z;
+    const steps = Math.hypot(b.vx, b.vz) > 20 || Math.abs(b.vy) > 14 ? 2 : 1;
+    const h = dt / steps;
+    for (let s = 0; s < steps; s++) {
+      const px = b.x, pz = b.z;
+      const sp = Math.hypot(b.vx, b.vz);
+      const air = b.y > BALL_R + 0.02 || b.vy > 0.4;
+      // Magnus: side spin bends the flight, top/back spin lifts or dips it.
+      if (sp > 0.4 && air) {
+        const nx = -b.vz / sp, nz = b.vx / sp;
+        b.vx += nx * b.spin * 0.075 * h;
+        b.vz += nz * b.spin * 0.075 * h;
+        if (Math.abs(b.topSpin) > 0.5) b.vy += b.topSpin * 0.004 * h;
       }
-    }
-    // Goal frame collisions (posts + crossbar) for drama.
-    for (const side of [-1, 1]) {
-      const gx = side * HALF_L;
-      if (Math.abs(b.x - gx) < 0.35 && Math.abs(b.z) < PITCH.goalHalf + 0.15 && b.y < PITCH.goalH + 0.2) {
-        for (const pz of [-PITCH.goalHalf, PITCH.goalHalf]) {
-          if (dist2(b.x, b.z, gx, pz) < 0.032) {
-            b.vx *= -0.65; b.vz += (b.z > pz ? 1 : -1) * 1.6;
-            this.emit('post', { message: 'Off the post!' });
+      if (sp > 0.05) {
+        const dragC = air ? 0.0062 : 0.0014;
+        const drag = dragC * sp * sp * h;
+        b.vx -= (b.vx / sp) * drag;
+        b.vz -= (b.vz / sp) * drag;
+      }
+      b.vy -= G * h;
+      b.x += b.vx * h;
+      b.z += b.vz * h;
+      b.y += b.vy * h;
+      b.spin *= (1 - 0.35 * h);
+      b.topSpin *= (1 - 1.3 * h);
+
+      if (b.y < BALL_R) {
+        b.y = BALL_R;
+        if (b.vy < -1.0) {
+          const impact = Math.abs(b.vy);
+          const e = clamp(0.7 - impact * 0.006, 0.52, 0.7);
+          b.vy = -b.vy * e;
+          b.vx *= 0.94; b.vz *= 0.94;
+          const hs = Math.hypot(b.vx, b.vz);
+          if (hs > 0.1 && Math.abs(b.topSpin) > 0.5) {
+            b.vx += (b.vx / hs) * b.topSpin * 0.05;
+            b.vz += (b.vz / hs) * b.topSpin * 0.05;
           }
-        }
-        if (Math.abs(b.y - PITCH.goalH) < 0.18 && Math.abs(b.z) < PITCH.goalHalf) {
-          b.vy = -Math.abs(b.vy) * 0.5;
-          b.vx *= 0.7;
-          this.emit('post', { message: 'Off the crossbar!' });
+          b.spin *= 0.8;
+        } else {
+          b.vy = 0;
+          const hs = Math.hypot(b.vx, b.vz);
+          if (hs > 0.02) {
+            const roll = (1.7 + hs * 0.04 + Math.abs(b.topSpin) * 0.012) * h;
+            const n = Math.max(0, hs - roll);
+            b.vx = (b.vx / hs) * n;
+            b.vz = (b.vz / hs) * n;
+          } else { b.vx = 0; b.vz = 0; }
         }
       }
+      this.collideGoalFrame(b, px, pz);
     }
-    if (inGoalPhase) return;
 
-    // Goalkeeper saves.
+    // Feet and bodies are swept so a fast ball cannot pass through them.
+    this.ballCollisions(this.activePlayers(), px0, pz0);
+    b._px = px0; b._pz = pz0;
+
+    if (inGoalPhase) {
+      if (Math.abs(b.x) > HALF_L + 0.25) { b.vx *= 0.55; b.vz *= 0.55; b.vy *= 0.5; }
+      return;
+    }
+
+    // Goalkeeper: only real contact can stop the ball.
     for (const gk of this.activePlayers()) {
       if (!gk.gk) continue;
       const own = this.ownGoalX(gk.team);
       const toward = (own - b.x) * b.vx > 0;
       if (!toward) continue;
       const d = Math.sqrt(dist2(gk.x, gk.z, b.x, b.z));
-      if (d < 1.3 && b.y < 2.6 && (!gk.saveLock || this.t > gk.saveLock)) {
-        gk.saveLock = this.t + 0.75;
-        const saveChance = d < 0.6 ? 0.5 : clamp(0.1 + gk.attrs.goalkeeping / 700, 0.1, 0.26);
+      if (d < 1.02 && b.y < 2.75 && (!gk.saveLock || this.t > gk.saveLock)) {
+        gk.saveLock = this.t + 0.7;
+        const saveChance = d < 0.55 ? 0.38 : clamp(0.05 + gk.attrs.goalkeeping / 1000, 0.05, 0.17);
         if (Math.random() < saveChance) {
           this.debug.saved++;
           this.stats.saves[gk.team]++;
           gk.anim.dive = 1;
-          if (Math.random() < 0.4) {
+          const speed = Math.hypot(b.vx, b.vz);
+          if (d < 0.5 && speed < 18 && Math.random() < 0.5) {
             b.owner = gk; b.noTouch = 0; b.vx = 0; b.vz = 0; b.vy = 0; b.y = BALL_R;
             gk.hold = 1.0;
             this.emit('save', { team: gk.team, player: gk.name, message: `Save! ${gk.name} claims it` });
           } else {
-            b.vx *= -0.16; b.vz = (b.z - gk.z) * 2.2 + (Math.random() - 0.5) * 4;
-            b.vy = 1.2;
+            // Parry off the hands: the ball keeps a physical rebound.
+            const nx = (b.x - gk.x), nz = (b.z - gk.z);
+            const nl = Math.hypot(nx, nz) || 1;
+            const ux = nx / nl, uz = nz / nl;
+            // A hand parry pushes the ball away at a believable speed. It must
+            // never add energy to the shot.
+            const outSpeed = Math.min(8.5, Math.hypot(b.vx, b.vz) * 0.32);
+            b.vx = ux * outSpeed + (Math.random() - 0.5) * 1.5;
+            b.vz = uz * outSpeed + (Math.random() - 0.5) * 1.5;
+            b.vy = 1.0;
             b.lastTouch = gk;
             b.lastTeam = gk.team;
             this.emit('save', { team: gk.team, player: gk.name, message: `Big save by ${gk.name}!` });
           }
           break;
+        }
+      }
+    }
+  }
+
+  collideGoalFrame(b, px, pz) {
+    for (const side of [-1, 1]) {
+      const gx = side * HALF_L;
+      for (const postZ of [-PITCH.goalHalf, PITCH.goalHalf]) {
+        const hit = segmentCircle(px, pz, b.x, b.z, gx, postZ, 0.12 + BALL_R);
+        if (!hit || b.y > PITCH.goalH + BALL_R) continue;
+        b.x = hit.cx + hit.nx * (0.12 + BALL_R);
+        b.z = hit.cz + hit.nz * (0.12 + BALL_R);
+        const vn = b.vx * hit.nx + b.vz * hit.nz;
+        if (vn < 0) {
+          b.vx -= 1.6 * vn * hit.nx;
+          b.vz -= 1.6 * vn * hit.nz;
+          b.vx *= 0.87; b.vz *= 0.87;
+          this.debug.post++;
+          if (this.t - (this._lastPostT || -9) > 0.3) {
+            this._lastPostT = this.t;
+            this.emit('post', { message: 'Off the post!' });
+          }
+        }
+      }
+      // Crossbar as a horizontal cylinder.
+      if (Math.abs(b.z) < PITCH.goalHalf + 0.1 && Math.abs(b.x - gx) < 0.4) {
+        const dx = b.x - gx, dy = b.y - PITCH.goalH;
+        const d = Math.hypot(dx, dy);
+        if (d < 0.12 + BALL_R) {
+          const nx = dx / (d || 1), ny = dy / (d || 1);
+          b.x = gx + nx * (0.12 + BALL_R);
+          b.y = PITCH.goalH + ny * (0.12 + BALL_R);
+          const vn = b.vx * nx + b.vy * ny;
+          if (vn < 0) {
+            b.vx -= 1.6 * vn * nx;
+            b.vy -= 1.6 * vn * ny;
+            b.vx *= 0.86; b.vy *= 0.86;
+            if (this.t - (this._lastPostT || -9) > 0.3) {
+              this._lastPostT = this.t;
+              this.emit('post', { message: 'Off the crossbar!' });
+            }
+          }
         }
       }
     }
@@ -1192,6 +1587,21 @@ export class Match {
 }
 
 // -------------------------------------------------------------------- helpers
+// Closest point on a moving ball segment to a player circle. Returns the
+// contact point and normal, so fast balls cannot tunnel through feet.
+function segmentCircle(ax, az, bx, bz, cx, cz, r) {
+  const dx = bx - ax, dz = bz - az;
+  const len2 = dx * dx + dz * dz;
+  const t = len2 > 1e-9 ? clamp(((cx - ax) * dx + (cz - az) * dz) / len2, 0, 1) : 0;
+  const px = ax + dx * t, pz = az + dz * t;
+  const ox = px - cx, oz = pz - cz;
+  const d = Math.hypot(ox, oz);
+  if (d > r + 1e-6) return null;
+  const nx = d > 1e-6 ? ox / d : 1;
+  const nz = d > 1e-6 ? oz / d : 0;
+  return { t, nx, nz, cx, cz };
+}
+
 function restartMessage(type, teamName) {
   switch (type) {
     case 'throwin': return `Throw-in to ${teamName}`;
@@ -1219,19 +1629,14 @@ function moveTo(m, p, tx, tz, urgency = 0.8, dt = STEP, sprint = false) {
   const dx = tx - p.x, dz = tz - p.z;
   const d = Math.hypot(dx, dz);
   const stop = p.gk ? 0.4 : 0.7;
-  let desired = 0;
   if (d > stop) {
     const top = m.maxSpeed(p, sprint);
-    desired = Math.min(top * urgency, d * 3.2);
+    const desired = Math.min(top * urgency, d * 3.2);
     const ux = dx / (d || 1), uz = dz / (d || 1);
-    const accel = 10 + p.attrs.pace * 0.04;
-    p.vx = lerp(p.vx, ux * desired, 1 - Math.exp(-accel * dt));
-    p.vz = lerp(p.vz, uz * desired, 1 - Math.exp(-accel * dt));
+    m.steer(p, ux * desired, uz * desired, dt);
   } else {
-    p.vx = lerp(p.vx, 0, 1 - Math.exp(-8 * dt));
-    p.vz = lerp(p.vz, 0, 1 - Math.exp(-8 * dt));
+    m.brake(p, dt);
   }
-  if (p.speed > 0.4) p.facing = wrapAngle(lerp(p.facing, Math.atan2(p.vz, p.vx), 1 - Math.exp(-8 * dt)));
 }
 
 function markOffside(m, kicker) {
@@ -1483,6 +1888,7 @@ function aiUpdate(m, p, dt) {
 function carryAI(m, p, dt) {
   const b = m.ball;
   const dir = p.dir;
+  if (p.pendingKick) return;
   const goalX = dir * HALF_L;
   const distGoal = Math.hypot(goalX - b.x, 0 - b.z);
   const pressure = m.nearestOpponentDist(p);
@@ -1490,8 +1896,8 @@ function carryAI(m, p, dt) {
   if (p.decision <= 0) {
     p.decision = 0.16 + Math.random() * 0.24;
     // Shoot?
-    if (distGoal < 40 && Math.abs(b.z) < 25 && p.cooldown <= 0 && !(p.shootLock > 0)) {
-      let prob = clamp((40 - distGoal) / 28, 0, 1) * (0.9 + p.attrs.shooting / 120) * (pressure < 2 ? 0.7 : 1);
+    if (distGoal < 44 && Math.abs(b.z) < 26 && p.cooldown <= 0 && !(p.shootLock > 0)) {
+      let prob = clamp((44 - distGoal) / 28, 0, 1) * (0.9 + p.attrs.shooting / 120) * (pressure < 2 ? 0.7 : 1);
       if (distGoal < 24) prob *= 1.7;
       if (distGoal < 10) prob = Math.max(prob, 0.82);
       if (Math.random() < prob) { p.shootLock = 1.1; m.humanKick(p, { type: 'shoot', power: 0.6 + Math.random() * 0.35 }); return; }
@@ -1583,14 +1989,14 @@ function gkUpdate(m, p, dt) {
         p.readShot = m.t + 0.35;
         p.readError = (Math.random() - 0.5) * clamp(4.2 - p.attrs.goalkeeping / 34, 1.2, 3.4);
       }
-      const zAt = clamp(b.z + b.vz * t + (t < 0.55 ? (p.readError || 0) : 0), -PITCH.goalHalf - 1, PITCH.goalHalf + 1);
+      const zAt = clamp(b.z + b.vz * t + (t < 0.55 ? (p.readError || 0) : 0), -PITCH.goalHalf - 0.2, PITCH.goalHalf + 0.2);
       p.diveTarget = zAt;
       if (ballDist < 18) p.anim.dive = Math.max(p.anim.dive, clamp(1.2 - t, 0, 1));
       const gkSpeed = 5.4 + p.attrs.goalkeeping * 0.028;
       p.vx = 0;
       p.vz = clamp((zAt - p.z) * 4.6, -gkSpeed, gkSpeed);
       p.x = lerp(p.x, goalX + dir * (1.4 + clamp(ballDist * 0.05, 0, 2.2)), 1 - Math.exp(-5 * dt));
-      p.z = clamp(p.z + p.vz * dt, -PITCH.goalHalf - 1.6, PITCH.goalHalf + 1.6);
+      p.z = clamp(p.z + p.vz * dt, -PITCH.goalHalf - 0.6, PITCH.goalHalf + 0.6);
       p.speed = Math.abs(p.vz);
       return;
     }

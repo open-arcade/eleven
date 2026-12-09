@@ -408,7 +408,7 @@ function snapshot(room) {
     r2(p.anim.kick), r2(p.anim.tackle), r2(p.anim.dive), r2(p.anim.celebrate), p.sentOff ? 1 : 0,
   ]);
   const ownerIdx = b.owner ? b.owner.idx : -1;
-  return { t: 'snap', k: r2(m.clock), ph: m.phase, sc: [m.score[0], m.score[1]], b: [r2(b.x), r2(b.y), r2(b.z), r2(b.vx), r2(b.vz)], o: ownerIdx, p: players };
+  return { t: 'snap', k: r2(m.clock), ph: m.phase, sc: [m.score[0], m.score[1]], b: [r2(b.x), r2(b.y), r2(b.z), r2(b.vx), r2(b.vz), r2(b.vy), r2(b.spin || 0), r2(b.topSpin || 0)], o: ownerIdx, p: players };
 }
 
 function tickRoom(room) {

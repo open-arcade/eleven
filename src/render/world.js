@@ -955,6 +955,8 @@ export function createWorld(container) {
     const tackle = clamp(p.tackle || 0, 0, 1);
     const dive = clamp(p.dive || 0, 0, 1);
     const celeb = clamp(p.celebrate || 0, 0, 1);
+    const touch = clamp(p.touch || 0, 0, 1);
+    const plant = clamp(p.plant || 0, 0, 1);
 
     // run cadence
     rig.phase += dt * (1.6 + speed * 1.35);
@@ -972,6 +974,18 @@ export function createWorld(container) {
     let lean = Math.min(0.22, speed * 0.024);
     let bodyY = Math.abs(cs) * 0.028 * (speed / 6);
     let bodyTilt = 0, rootRotZ = 0, rootRotX = 0, rootY = p.y || 0;
+
+    // The foot that touched the ball lifts and meets it.
+    if (touch > 0.02) {
+      const sw = Math.sin((1 - touch) * Math.PI);
+      if (p.touchFoot) { hipR -= 0.55 * sw; kneeR += 0.45 * sw; }
+      else { hipL -= 0.55 * sw; kneeL += 0.45 * sw; }
+      bodyTilt += (p.touchFoot ? 1 : -1) * 0.07 * sw;
+    }
+    // Weight shift into turns, and a small crouch on a planted cut.
+    bodyTilt += clamp((p.lateral || 0) * -0.42, -0.22, 0.22);
+    bodyTilt += clamp((p.lean || 0) * 1.4, -0.14, 0.14);
+    bodyY -= plant * 0.05;
 
     // kick animation
     if (kick > 0) {
@@ -1045,6 +1059,7 @@ export function createWorld(container) {
     po.armL += (armL - po.armL) * k;
     po.armR += (armR - po.armR) * k;
     po.lean += (lean - po.lean) * k;
+    po.bodyTilt += (bodyTilt - po.bodyTilt) * k;
     po.bodyY += (bodyY - po.bodyY) * k;
     po.rotZ += (rootRotZ - po.rotZ) * k;
     po.rotX += (rootRotX - po.rotX) * k;
@@ -1060,7 +1075,7 @@ export function createWorld(container) {
 
     rig.body.rotation.x = po.lean;
     rig.body.position.y = po.bodyY;
-    rig.body.rotation.z = 0;
+    rig.body.rotation.z = po.bodyTilt;
 
     rig.group.position.set(p.x || 0, rootY + po.bodyY * 0.4, p.z || 0);
     const facing = Number.isFinite(p.facing) ? p.facing : 0;
@@ -1170,6 +1185,9 @@ export function createWorld(container) {
     if (view.ball) {
       const b = view.ball;
       ball.position.set(b.x || 0, Math.max(BALL_R, b.y || 0) , b.z || 0);
+      // Visual rolling follows the ball's real horizontal velocity.
+      ball.rotation.z -= (b.vx || 0) * (delta || 0) * 2.1;
+      ball.rotation.x += (b.vz || 0) * (delta || 0) * 2.1;
       ballShadow.position.set(b.x || 0, 0.014, b.z || 0);
       const air = clamp((b.y || 0) / 3, 0, 1);
       ballShadow.material.opacity = 0.55 * (1 - air * 0.85);

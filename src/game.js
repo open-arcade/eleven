@@ -506,6 +506,12 @@ export class MatchSession {
         facing: p.facing,
         speed: p.speed || 0,
         kick: p.anim.kick,
+        touch: p.anim.touch || 0,
+        touchFoot: p.anim.touchFoot || 0,
+        plant: p.anim.plant || 0,
+        lean: p.lean || 0,
+        lateral: p.lateral || 0,
+        motion: p.motion || 'stand',
         tackle: Math.max(p.anim.tackle, p.anim.slide),
         dive: p.anim.dive,
         celebrate: p.anim.celebrate,
@@ -516,7 +522,7 @@ export class MatchSession {
     }
     return {
       players,
-      ball: { x: m.ball.x, y: m.ball.y, z: m.ball.z, vx: m.ball.vx, vy: m.ball.vy, vz: m.ball.vz, spin: m.ball.spin },
+      ball: { x: m.ball.x, y: m.ball.y, z: m.ball.z, vx: m.ball.vx, vy: m.ball.vy, vz: m.ball.vz, spin: m.ball.spin, topSpin: m.ball.topSpin || 0 },
       phase: m.phase,
       score: m.score,
       clock: m.clock,
